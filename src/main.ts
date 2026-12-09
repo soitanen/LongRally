@@ -76,7 +76,7 @@ let splits: number[] = [];
 let nextCp = 0;
 let started = false;
 let countdown = 0;
-let countdownLabel = 4;
+let countdownLabel = 3;
 let goTimer = 0;
 let ghostIndex = 0;
 let ghostPose: { x: number; y: number; heading: number } | null = null;
@@ -192,7 +192,7 @@ applyCarSelection(loadSelectedCarId());
 boot();
 
 async function boot(): Promise<void> {
-  hud.showLoading('???????? ????????????');
+  hud.showLoading('Загрузка спецучастка…');
   await loadCarCatalog();
   await refreshCustomMetas();
   if (initialTrackId) {
@@ -302,7 +302,7 @@ function loadStage(seed: number, returnToMenu: boolean): void {
 
 async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boolean> {
   phase = 'loading';
-  hud.showLoading('???????? ????? ???????');
+  hud.showLoading('Загрузка своей трассы…');
   hud.setHudVisible(false);
   try {
     const record = bundledRecords.get(id) ?? await loadCustomTrack(id);
@@ -380,8 +380,8 @@ function startCountdown(): void {
   audio.ensure();
   resetRun();
   phase = 'countdown';
-  countdown = 3;
-  countdownLabel = 4;
+  countdown = 3.0;
+  countdownLabel = 3;
   hud.setHudVisible(true);
   hud.showCountdown('3', false);
   audio.countdownTick(false);
@@ -395,7 +395,7 @@ function startRunning(): void {
   goTimer = 0.85;
   recording = [];
   recordTimer = 0.12;
-  hud.showCountdown('?????!', true);
+  hud.showCountdown('СТАРТ!', true);
   audio.countdownTick(true);
   hud.clearSplitInfo();
 }
@@ -470,12 +470,12 @@ function recoverToTrack(auto: boolean): void {
   hud.clearSplitInfo();
   if (!started) {
     // Before the start line the clock has not begun, so there is nothing to penalise.
-    hud.showToast('??????? ?? ??????');
+    hud.showToast('Возврат на трассу');
     return;
   }
   elapsed += 5;
   penalties += 5;
-  hud.showToast(auto ? '????? ? ?????? ? ???????: +5 ?' : '??????? ?? ??????: +5 ?', 'warn');
+  hud.showToast(auto ? 'Вылет с трассы — возврат: +5 с' : 'Возврат на трассу: +5 с', 'warn');
   audio.penalty();
 }
 
@@ -483,7 +483,7 @@ function newStage(): void {
   const seed = randomSeed();
   phase = 'loading';
   hud.setHudVisible(false);
-  hud.showLoading('????????? ?????? ????????????');
+  hud.showLoading('Генерация нового спецучастка…');
   renderer.resetEffects();
   window.setTimeout(() => loadStage(seed, true), 60);
 }
@@ -501,7 +501,7 @@ function update(dt: number): void {
   if (phase === 'countdown') {
     countdown -= dt;
     if (countdown > 0) {
-      const label = Math.ceil(countdown);
+      const label = Math.max(1, Math.ceil(countdown));
       if (label !== countdownLabel) {
         countdownLabel = label;
         hud.showCountdown(String(label), false);
@@ -644,7 +644,7 @@ function collideTrees(): void {
     if (speedOf(car) > 4 && thudCooldown <= 0) {
       thudCooldown = 0.5;
       audio.beep(90, 0.12, 0.1, 'square');
-      hud.showToast('????!', 'warn');
+      hud.showToast('Удар!', 'warn');
     }
   }
 }
@@ -703,7 +703,7 @@ function audioParams(paused: boolean) {
 function handleKeys(): void {
   if (input.wasPressed('KeyM')) {
     const muted = audio.toggleMute();
-    hud.showToast(muted ? '???? ????????' : '???? ???????');
+    hud.showToast(muted ? 'Звук выключен' : 'Звук включён');
   }
 
   if (phase === 'menu') {

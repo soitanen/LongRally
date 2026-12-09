@@ -290,7 +290,7 @@ export class Hud {
     });
   }
 
-  showLoading(text = '???????? ????????????'): void {
+  showLoading(text = 'Загрузка спецучастка…'): void {
     this.overlay.dataset.mode = 'loading';
     this.overlay.innerHTML = `
       <div class="screen loading-screen">
@@ -304,13 +304,13 @@ export class Hud {
     this.overlay.dataset.mode = 'countdown';
     this.overlay.innerHTML = `
       <div class="screen countdown-screen">
-        <div class=\"countdown-label\">${go ? '?????' : '?????????????'}</div>
+        <div class="countdown-label">${go ? 'СТАРТ' : 'ПРИГОТОВЬТЕСЬ'}</div>
         <div class="countdown-num${go ? ' go' : ''}">${label}</div>
       </div>
     `;
   }
 
-      showPause(time: number): void {
+            showPause(time: number): void {
     this.overlay.dataset.mode = 'pause';
     this.overlay.innerHTML = `
       <div class="screen card-screen">
@@ -324,15 +324,9 @@ export class Hud {
         </div>
       </div>
     `;
-    this.overlay.querySelector('#btn-resume')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('resume'));
-    });
-    this.overlay.querySelector('#btn-restart-pause')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('restart'));
-    });
-    this.overlay.querySelector('#btn-menu-pause')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('menu'));
-    });
+    this.overlay.querySelector('#btn-resume')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('resume')); });
+    this.overlay.querySelector('#btn-restart-pause')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('restart')); });
+    this.overlay.querySelector('#btn-menu-pause')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('menu')); });
   }
 
     showResults(data: ResultsData): void {
@@ -340,68 +334,27 @@ export class Hud {
     this.overlay.dataset.mode = 'results';
     const diff = compare ? time - compare.time : null;
     const diffClass = diff === null ? 'neutral' : diff <= 0 ? 'good' : 'bad';
-    const diffText =
-      diff === null
-        ? 'Первый результат на трассе'
-        : diff <= 0
-          ? `${formatDelta(diff)} к лучшему времени`
-          : `${formatDelta(diff)} к лучшему времени`;
-
-    const rows = track.checkpoints
-      .map((cp, i) => {
-        const t = splits[i];
-        const ref = compare?.splits[i];
+    const diffText = diff === null ? 'Первый результат на трассе' : diff <= 0 ? `${formatDelta(diff)} к лучшему времени` : `+${formatDelta(diff).replace('+', '')} к лучшему времени`;
+    const rows = track.checkpoints.map((cp, i) => {
+        const t = splits[i]; const ref = compare?.splits[i];
         const d = t !== undefined && ref !== undefined ? t - ref : null;
         const cls = d === null ? '' : d <= 0 ? 'good' : 'bad';
-        return `
-          <tr>
-            <td>КП ${i + 1}</td>
-            <td>${t === undefined ? '—' : formatTime(t)}</td>
-            <td class="${cls}">${d === null ? '—' : formatDelta(d)}</td>
-          </tr>`;
-      })
-      .join('');
-
-    const penaltyRow = penalties
-      ? `<div class="penalty">Штраф: +${penalties.toFixed(1)} с (возврат на трассу)</div>`
-      : '';
-
-    this.overlay.innerHTML = `
-      <div class="screen card-screen results-screen">
+        return `<tr><td>КП ${i + 1}</td><td>${t === undefined ? '—' : formatTime(t)}</td><td class="${cls}">${d === null ? '—' : formatDelta(d)}</td></tr>`;
+      }).join('');
+    const penaltyRow = penalties ? `<div class="penalty">Штраф: +${penalties.toFixed(1)} с (возврат на трассу)</div>` : '';
+    this.overlay.innerHTML = `<div class="screen card-screen results-screen">
         <div class="kicker">${track.customId ? 'СВОЯ ТРАССА' : 'СУ 1'} · ${escapeHtml(track.name)}</div>
         <h2>ФИНИШ</h2>
         <div class="finish-time ${isBest ? 'best' : ''}">${formatTime(time)}</div>
         <div class="finish-diff ${diffClass}">${diffText}</div>
         ${penaltyRow}
-        <table class="splits">
-          <thead><tr><th></th><th>время</th><th>дельта</th></tr></thead>
-          <tbody>
-            ${rows}
-            <tr class="finish-row">
-              <td>Финиш</td>
-              <td>${formatTime(time)}</td>
-              <td class="${diffClass}">${diff === null ? '—' : formatDelta(diff)}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="result-actions">
-          <button class="primary" id="btn-restart" type="button">Ещё раз (R)</button>
-          <button id="btn-menu" type="button">В меню (Tab)</button>
-          ${!track.customId ? `<button id="btn-new" type="button">Новый СУ (N)</button>` : ''}
-        </div>
+        <table class="splits"><thead><tr><th></th><th>время</th><th>дельта</th></tr></thead><tbody>${rows}<tr class="finish-row"><td>Финиш</td><td>${formatTime(time)}</td><td class="${diffClass}">${diff === null ? '—' : formatDelta(diff)}</td></tr></tbody></table>
+        <div class="result-actions"><button class="primary" id="btn-restart" type="button">Ещё раз (R)</button><button id="btn-menu" type="button">В меню (Tab)</button>${!track.customId ? `<button id="btn-new" type="button">Новый СУ (N)</button>` : ''}</div>
         <div class="best-note">${isBest ? 'Новый лучший результат — призрак сохранён.' : compare ? `Лучшее время: ${formatTime(compare.time)}` : ''}</div>
-      </div>
-    `;
-
-    this.overlay.querySelector('#btn-restart')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('restart'));
-    });
-    this.overlay.querySelector('#btn-menu')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('menu'));
-    });
-    this.overlay.querySelector('#btn-new')?.addEventListener('click', () => {
-      this.overlay.dispatchEvent(new CustomEvent('newstage'));
-    });
+      </div>`;
+    this.overlay.querySelector('#btn-restart')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('restart')); });
+    this.overlay.querySelector('#btn-menu')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('menu')); });
+    this.overlay.querySelector('#btn-new')?.addEventListener('click', () => { this.overlay.dispatchEvent(new CustomEvent('newstage')); });
   }
 
   hideOverlay(): void {
