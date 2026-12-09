@@ -77,7 +77,7 @@ export interface CarDef {
  * ???-21053 (Lada 1500). 1.45L carb (2105), 4-speed gearbox.
  */
 export const VAZ_21053: CarSpec = {
-  name: 'ВАЗ-21053',
+  name: '???-21053',
   mass: 1060,
   wheelbase: 2.424,
   frontAxle: 1.13,

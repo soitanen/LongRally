@@ -163,7 +163,7 @@ export class Hud {
     if (track) {
       const pct = Math.max(0, Math.min(100, (info.s / track.length) * 100));
       this.els.progressFill.style.width = `${pct.toFixed(2)}%`;
-      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} ??`;
+      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} ??`; 
     }
 
     if (this.cpDone !== info.cpDone) this.cpDone = info.cpDone;
@@ -187,44 +187,44 @@ export class Hud {
           .map(
             (meta) => `
               <div class="track-chip${meta.id === options.customSelectedId ? ' active' : ''}">
-                <button class="track-pick" type="button" data-track="${escapeHtml(meta.id)}" title="\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u00ab${escapeHtml(meta.name)}\u00bb">
+                <button class="track-pick" type="button" data-track="${escapeHtml(meta.id)}" title="Открыть «${escapeHtml(meta.name)}»">
                   <b>${escapeHtml(meta.name)}</b>
-                  <span>${(meta.length / 1000).toFixed(2)} \u043a\u043c \u00b7 ${meta.gravelPct}% \u0433\u0440.</span>
+                  <span>${(meta.length / 1000).toFixed(2)} км · ${meta.gravelPct}% гр.</span>
                 </button>
-                <button class="track-del" type="button" data-delete-track="${escapeHtml(meta.id)}" title="\u0423\u0434\u0430\u043b\u0438\u0442\u044c">\u2715</button>
+                <button class="track-del" type="button" data-delete-track="${escapeHtml(meta.id)}" title="Удалить">✕</button>
               </div>`,
           )
           .join('')
-      : '<div class="tracks-empty">\u0421\u0432\u043e\u0438\u0445 \u0442\u0440\u0430\u0441\u0441 \u043f\u043e\u043a\u0430 \u043d\u0435\u0442 \u2014 \u0441\u043e\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0435\u0440\u0432\u0443\u044e \u0432 \u0440\u0435\u0434\u0430\u043a\u0442\u043e\u0440\u0435.</div>';
+      : '<div class="tracks-empty">Своих трасс пока нет — соберите первую в редакторе.</div>';
 
     this.overlay.innerHTML = `
       <div class="screen menu-screen">
         <div class="brand">
-          <div class="brand-kicker">\u0421\u041f\u0415\u0426\u0423\u0427\u0410\u0421\u0422\u041e\u041a \u041d\u0410 \u0412\u0420\u0415\u041c\u042f</div>
+          <div class="brand-kicker">СПЕЦУЧАСТОК НА ВРЕМЯ</div>
           <h1>LONG<span>RALLY</span></h1>
           <div class="brand-sub">
-            \u041e\u0434\u0438\u043d \u0441\u043f\u0435\u0446\u0443\u0447\u0430\u0441\u0442\u043e\u043a \u0434\u043b\u0438\u043d\u043e\u0439 ${(track.length / 1000).toFixed(1)} \u043a\u043c, \u0431\u0435\u0437 \u0441\u043e\u043f\u0435\u0440\u043d\u0438\u043a\u043e\u0432 \u0438 \u0442\u0440\u0430\u0444\u0438\u043a\u0430.
-            \u0427\u0438\u0442\u0430\u0439 \u0441\u0442\u0435\u043d\u043e\u0433\u0440\u0430\u043c\u043c\u0443 \u2014 \u0433\u043e\u043d\u0438 \u0430\u043a\u043a\u0443\u0440\u0430\u0442\u043d\u043e \u0438 \u043d\u0435 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438 \u043a\u043e\u043d\u0442\u0440\u043e\u043b\u044c\u043d\u044b\u0435 \u0442\u043e\u0447\u043a\u0438.
+            Один спецучасток длиной ${(track.length / 1000).toFixed(1)} км, без соперников и трафика.
+            Читай стенограмму — гони аккуратно и не пропусти контрольные точки.
           </div>
         </div>
         <div class="stage-card">
           <div class="stage-card-head">
-            <span class="tag">${custom ? '\u0421\u0412\u041e\u042f' : '\u0421\u0423 1'}</span>
+            <span class="tag">${custom ? 'СВОЯ' : 'СУ 1'}</span>
             <span class="stage-title">${escapeHtml(track.name)}</span>
-            <span class="seed">${custom ? '\u0438\u0437 \u0440\u0435\u0434\u0430\u043a\u0442\u043e\u0440\u0430' : `seed ${track.seed}`}</span>
+            <span class="seed">${custom ? 'из редактора' : `seed ${track.seed}`}</span>
           </div>
           <div class="stage-stats">
-            <div><b>${(track.length / 1000).toFixed(1)}</b><span>\u0434\u043b\u0438\u043d\u0430<br />\u0441\u043f\u0435\u0446\u0443\u0447\u0430\u0441\u0442\u043a\u0430</span></div>
-            <div><b>${track.notes.length}</b><span>\u043f\u043e\u0432\u043e\u0440\u043e\u0442\u043e\u0432<br />\u0432 \u0441\u0442\u0435\u043d\u043e\u0433\u0440\u0430\u043c\u043c\u0435</span></div>
-            <div><b>${gravelPct}%</b><span>\u0433\u0440\u0430\u0432\u0438\u0439</span></div>
-            <div><b>${tarmacPct}%</b><span>\u0430\u0441\u0444\u0430\u043b\u044c\u0442</span></div>
+            <div><b>${(track.length / 1000).toFixed(1)}</b><span>длина<br />спецучастка</span></div>
+            <div><b>${track.notes.length}</b><span>поворотов<br />в стенограмме</span></div>
+            <div><b>${gravelPct}%</b><span>гравий</span></div>
+            <div><b>${tarmacPct}%</b><span>асфальт</span></div>
           </div>
                               <div class="best-line">
             ${best ? `?????? ?????: <b>${formatTime(best.time)}</b> ? ??????? ?? ??????` : '??????? ??????? ??? ???'}
           </div>
         </div>
         <div class="car-select">
-          <div class="tracks-head"><span>\\u0410\\u0432\\u0442\\u043e\\u043c\\u043e\\u0431\\u0438\\u043b\\u044c</span></div>
+          <div class="tracks-head"><span>\А\в\т\о\м\о\б\и\л\ь</span></div>
           <div class="car-row">
             ${options.cars.map((car) => `
               <button class="car-pick${car.id === options.selectedCarId ? ' active' : ''}" type="button" data-car="${escapeHtml(car.id)}">${escapeHtml(car.label)}</button>
@@ -233,25 +233,25 @@ export class Hud {
         </div>
         <div class="custom-tracks">
           <div class="tracks-head">
-            <span>\u041c\u043e\u0438 \u0442\u0440\u0430\u0441\u0441\u044b${options.customTracks.length ? ` \u00b7 ${options.customTracks.length}` : ''}</span>
-            <button class="tracks-link" type="button" data-import-track>+ \u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0444\u0430\u0439\u043b \u0442\u0440\u0430\u0441\u0441\u044b</button>
+            <span>Мои трассы${options.customTracks.length ? ` · ${options.customTracks.length}` : ''}</span>
+            <button class="tracks-link" type="button" data-import-track>+ Загрузить файл трассы</button>
             <input type="file" id="import-track-file" accept=".json,.longrally-track.json,application/json" hidden />
-            <a class="tracks-link" href="./editor.html">+ \u0421\u043e\u0431\u0440\u0430\u0442\u044c \u0441\u0432\u043e\u044e</a>
+            <a class="tracks-link" href="./editor.html">+ Собрать свою</a>
           </div>
           <div class="tracks-row">${chips}</div>
         </div>
         <div class="controls">
-          ${ctrl('\u0413\u0430\u0437', ['W', '\u2191'])}
-          ${ctrl('\u0422\u043e\u0440\u043c\u043e\u0437 / \u043d\u0430\u0437\u0430\u0434', ['S', '\u2193'])}
-          ${ctrl('\u0420\u0443\u043b\u044c', ['A', 'D'])}
-          ${ctrl('\u0420\u0443\u0447\u043d\u0438\u043a', ['Space'])}
-          ${ctrl('\u041d\u0430 \u0442\u0440\u0430\u0441\u0441\u0443 (+5 \u0441)', ['C'])}
-          ${ctrl('\u0420\u0435\u0441\u0442\u0430\u0440\u0442', ['R'])}
-          ${ctrl('\u041f\u0430\u0443\u0437\u0430', ['Esc'])}
-          ${ctrl('\u0417\u0432\u0443\u043a', ['M'])}
+          ${ctrl('Газ', ['W', '↑'])}
+          ${ctrl('Тормоз / назад', ['S', '↓'])}
+          ${ctrl('Руль', ['A', 'D'])}
+          ${ctrl('Ручник', ['Space'])}
+          ${ctrl('На трассу (+5 с)', ['C'])}
+          ${ctrl('Рестарт', ['R'])}
+          ${ctrl('Пауза', ['Esc'])}
+          ${ctrl('Звук', ['M'])}
         </div>
-        <div class="start-hint pulse">\u041d\u0430\u0436\u043c\u0438\u0442\u0435 <kbd>Enter</kbd> \u0438\u043b\u0438 \u043a\u043b\u0438\u043a\u043d\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u0432\u044b\u0439\u0442\u0438 \u043d\u0430 \u0441\u0442\u0430\u0440\u0442</div>
-        <div class="menu-foot">${custom ? `\u0421\u0432\u043e\u044f \u0442\u0440\u0430\u0441\u0441\u0430 \u00b7 ${track.customId}` : `\u0421\u0433\u0435\u043d\u0435\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0439 \u043c\u0430\u0440\u0448\u0440\u0443\u0442 \u00b7 ?seed=${track.seed}`} \u00b7 \u043b\u0443\u0447\u0448\u0438\u0439 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442\u0441\u044f \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435</div>
+        <div class="start-hint pulse">Нажмите <kbd>Enter</kbd> или кликните, чтобы выйти на старт</div>
+        <div class="menu-foot">${custom ? `Своя трасса · ${track.customId}` : `Сгенерированный маршрут · ?seed=${track.seed}`} · лучший результат сохраняется в браузере</div>
       </div>
     `;
 
@@ -290,7 +290,7 @@ export class Hud {
     });
   }
 
-  showLoading(text = '\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u0441\u043f\u0435\u0446\u0443\u0447\u0430\u0441\u0442\u043a\u0430\u2026'): void {
+  showLoading(text = 'Загрузка спецучастка…'): void {
     this.overlay.dataset.mode = 'loading';
     this.overlay.innerHTML = `
       <div class="screen loading-screen">
@@ -304,7 +304,7 @@ export class Hud {
     this.overlay.dataset.mode = 'countdown';
     this.overlay.innerHTML = `
       <div class="screen countdown-screen">
-        <div class="countdown-label">${go ? '\u0421\u0422\u0410\u0420\u0422' : '\u041f\u0420\u0418\u0413\u041e\u0422\u041e\u0412\u042c\u0422\u0415\u0421\u042c'}</div>
+        <div class="countdown-label">${go ? 'СТАРТ' : 'ПРИГОТОВЬТЕСЬ'}</div>
         <div class="countdown-num${go ? ' go' : ''}">${label}</div>
       </div>
     `;
@@ -314,10 +314,10 @@ export class Hud {
     this.overlay.dataset.mode = 'pause';
     this.overlay.innerHTML = `
       <div class="screen card-screen">
-        <div class="kicker">\u0417\u0410\u0415\u0417\u0414 \u041e\u0421\u0422\u0410\u041d\u041e\u0412\u041b\u0415\u041d</div>
-        <h2>\u041f\u0410\u0423\u0417\u0410</h2>
-        <div class="sub">\u0412\u0440\u0435\u043c\u044f: ${formatTime(time)}</div>
-        <div class="result-actions"><kbd>Esc</kbd> \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0438\u0442\u044c \u00b7 <kbd>R</kbd> \u043d\u0430\u0447\u0430\u0442\u044c \u0437\u0430\u043d\u043e\u0432\u043e</div>
+        <div class="kicker">ЗАЕЗД ОСТАНОВЛЕН</div>
+        <h2>ПАУЗА</h2>
+        <div class="sub">Время: ${formatTime(time)}</div>
+        <div class="result-actions"><kbd>Esc</kbd> продолжить · <kbd>R</kbd> начать заново</div>
       </div>
     `;
   }
@@ -329,10 +329,10 @@ export class Hud {
     const diffClass = diff === null ? 'neutral' : diff <= 0 ? 'good' : 'bad';
     const diffText =
       diff === null
-        ? '\u041f\u0435\u0440\u0432\u044b\u0439 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u043d\u0430 \u0442\u0440\u0430\u0441\u0441\u0435'
+        ? 'Первый результат на трассе'
         : diff <= 0
-          ? `${formatDelta(diff)} \u043a \u043b\u0443\u0447\u0448\u0435\u043c\u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438`
-          : `${formatDelta(diff)} \u043a \u043b\u0443\u0447\u0448\u0435\u043c\u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438`;
+          ? `${formatDelta(diff)} к лучшему времени`
+          : `${formatDelta(diff)} к лучшему времени`;
 
     const rows: string[] = [];
     splits.forEach((split, i) => {
@@ -340,7 +340,7 @@ export class Hud {
       const delta = prev !== undefined ? split - prev : null;
       rows.push(`
         <tr>
-          <td>\u041a\u041f ${i + 1}</td>
+          <td>КП ${i + 1}</td>
           <td>${formatTime(split)}</td>
           <td class="delta-cell ${delta === null ? '' : delta <= 0 ? 'good-text' : 'bad-text'}">
             ${delta === null ? '' : formatDelta(delta)}
@@ -351,7 +351,7 @@ export class Hud {
     const finishDelta = compare ? time - compare.time : null;
     rows.push(`
       <tr>
-        <td>\u0424\u0438\u043d\u0438\u0448</td>
+        <td>Финиш</td>
         <td>${formatTime(time)}</td>
         <td class="delta-cell ${finishDelta === null ? '' : finishDelta <= 0 ? 'good-text' : 'bad-text'}">
           ${finishDelta === null ? '' : formatDelta(finishDelta)}
@@ -361,17 +361,17 @@ export class Hud {
 
     this.overlay.innerHTML = `
       <div class="screen card-screen">
-        <div class="kicker">${track.customId ? '\u0421\u0412\u041e\u042f \u0422\u0420\u0410\u0421\u0421\u0410' : '\u0421\u0423 1'} \u00b7 ${escapeHtml(track.name)}</div>
-        <h2>\u0424\u0418\u041d\u0418\u0428</h2>
+        <div class="kicker">${track.customId ? 'СВОЯ ТРАССА' : 'СУ 1'} · ${escapeHtml(track.name)}</div>
+        <h2>ФИНИШ</h2>
         <div class="result-time">${formatTime(time)}</div>
         <div class="result-diff ${diffClass}">${diffText}</div>
         <table class="splits">${rows.join('')}</table>
         <div class="result-note">
-          ${isBest ? '\u041d\u043e\u0432\u044b\u0439 \u043b\u0443\u0447\u0448\u0438\u0439 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u2014 \u043f\u0440\u0438\u0437\u0440\u0430\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d.' : compare ? `\u041b\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f: ${formatTime(compare.time)}` : ''}
-          ${penalties > 0 ? ` \u00b7 \u0448\u0442\u0440\u0430\u0444 ${penalties} \u0441` : ''}
+          ${isBest ? 'Новый лучший результат — призрак сохранён.' : compare ? `Лучшее время: ${formatTime(compare.time)}` : ''}
+          ${penalties > 0 ? ` · штраф ${penalties} с` : ''}
         </div>
         <div class="result-actions">
-          <kbd>R</kbd> \u0435\u0449\u0451 \u0440\u0430\u0437 \u00b7 <kbd>N</kbd> \u043d\u043e\u0432\u044b\u0439 \u0441\u043f\u0435\u0446\u0443\u0447\u0430\u0441\u0442\u043e\u043a \u00b7 <kbd>Enter</kbd> \u0432 \u043c\u0435\u043d\u044e
+          <kbd>R</kbd> ещё раз · <kbd>N</kbd> новый спецучасток · <kbd>Enter</kbd> в меню
         </div>
       </div>
     `;
@@ -431,15 +431,15 @@ export class Hud {
 
     if (!note) {
       dir = 'F';
-      distance = `${Math.max(0, Math.round((finishS - s) / 10) * 10)} \u043c`;
-      after = '\u0434\u043e \u0444\u0438\u043d\u0438\u0448\u0430';
+      distance = `${Math.max(0, Math.round((finishS - s) / 10) * 10)} м`;
+      after = 'до финиша';
     } else {
       const distM = Math.max(0, note.s - s);
       dir = note.dir > 0 ? 'R' : 'L';
       severity = String(note.severity);
-      if (distM < 4) distance = '\u0412\u0425\u041e\u0414';
-      else distance = `${Math.max(10, Math.round(distM / 10) * 10)} \u043c`;
-      after = next ? `\u0437\u0430\u0442\u0435\u043c ${next.dir > 0 ? '\u041f' : '\u041b'}${next.severity}` : '\u0437\u0430\u0442\u0435\u043c \u0444\u0438\u043d\u0438\u0448';
+      if (distM < 4) distance = 'ВХОД';
+      else distance = `${Math.max(10, Math.round(distM / 10) * 10)} м`;
+      after = next ? `затем ${next.dir > 0 ? 'П' : 'Л'}${next.severity}` : 'затем финиш';
       color =
         note.severity >= 6
           ? '#ff6b57'
@@ -455,11 +455,11 @@ export class Hud {
     this.lastNoteKey = key;
 
     if (dir === 'F') {
-      this.els.noteDir.textContent = '\u041f\u0420\u042f\u041c\u041e';
+      this.els.noteDir.textContent = 'ПРЯМО';
       this.els.noteSev.textContent = '';
       this.els.noteChev.className = 'note-chev finish';
     } else {
-      this.els.noteDir.textContent = dir === 'R' ? '\u041f' : '\u041b';
+      this.els.noteDir.textContent = dir === 'R' ? 'П' : 'Л';
       this.els.noteSev.textContent = severity;
       this.els.noteChev.className = `note-chev ${dir === 'R' ? 'right' : 'left'}`;
     }
