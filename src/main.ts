@@ -400,6 +400,15 @@ function startRunning(): void {
   hud.clearSplitInfo();
 }
 
+function sampleSlopeForward(track: Track, x: number, y: number, heading: number): number {
+  const d = 1.2;
+  const cos = Math.cos(heading);
+  const sin = Math.sin(heading);
+  const z1 = terrainHeightAt(track.terrain, x - cos * d, y - sin * d);
+  const z2 = terrainHeightAt(track.terrain, x + cos * d, y + sin * d);
+  return (z2 - z1) / (d * 2);
+}
+
 /** The clock starts when the car crosses the start line, not on "go". */
 function crossStartLine(): void {
   if (!track) return;
@@ -520,7 +529,8 @@ function update(dt: number): void {
     if (phase === 'running') {
       controls = input.readControls();
       const grip = surfaceParams(surface.surface);
-      simulateCar(car, controls, grip, dt);
+      const gradeForward = sampleSlopeForward(track, car.x, car.y, car.heading);
+      simulateCar(car, controls, grip, dt, { gradeForward });
       collideTrees();
 
       if (goTimer > 0) {

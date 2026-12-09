@@ -292,14 +292,19 @@ export function resetCar(car: CarState, x: number, y: number, heading: number): 
 
 const MAX_SUBSTEP = 1 / 140;
 
+export interface SlopeInfo {
+  /** Elevation gradient along car forward direction (positive = uphill). */
+  gradeForward?: number;
+}
+
 /** Advances the car. Handles any dt by splitting it into stable substeps. */
-export function simulateCar(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number): void {
+export function simulateCar(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, slope: SlopeInfo = {}): void {
   if (!(dt > 0)) return;
   dt = Math.min(dt, 0.1);
   const steps = Math.min(12, Math.max(1, Math.ceil(dt / MAX_SUBSTEP)));
   const h = dt / steps;
   const spec = activeSpec;
-  for (let i = 0; i < steps; i++) step(car, input, surface, h, spec);
+  for (let i = 0; i < steps; i++) step(car, input, surface, h, spec, slope);
 }
 
 function lerpCurve(curve: [number, number][], x: number): number {
@@ -344,7 +349,7 @@ function pickGear(car: CarState, speed: number, throttle: number, spec: CarSpec)
   return gear;
 }
 
-function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, spec: CarSpec): void {
+function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, spec: CarSpec, slope: SlopeInfo): void {
   const cos = Math.cos(car.heading);
   const sin = Math.sin(car.heading);
   let u = car.vx * cos + car.vy * sin; // forward
@@ -454,11 +459,24 @@ function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, 
   const dragForce = (0.42 * speed * speed + 14) * (u >= 0 ? 1 : -1);
   // Rolling resistance grows a bit with speed and is higher off-road.
   const rolling = (surface.rolling * 220 + 120) * (absU > 0.2 ? (u >= 0 ? 1 : -1) : 0);
+  // Terrain slope: positive gradeForward means uphill.
+  const gradeForward = clamp(slope.gradeForward ?? 0, -0.45, 0.45);
+  const gravityLong = -spec.mass * 9.81 * gradeForward;
 
-  let longForce = drive - dragForce - rolling;
+  let longForce = drive - dragForce - rolling + gravityLong;
   if (brake > 0) {
-    const brakeDir = u >= 0 ? -1 : 1;
-    longForce += brakeDir * brake;
+    if (Math.abs(u) < 0.35) {
+      // Static/low-speed hold: brakes resist the net tendency instead of pushing through zero.
+      if (Math.abs(longForce) <= brake) {
+        longForce = 0;
+        u = 0;
+      } else {
+        longForce += longForce > 0 ? -brake : brake;
+      }
+    } else {
+      const brakeDir = u >= 0 ? -1 : 1;
+      longForce += brakeDir * brake;
+    }
   }
 
   // Never let braking push the car backwards through zero.
@@ -473,6 +491,7 @@ function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, 
 
   const lateralForce = frontForce * Math.cos(car.steer) + rearForce;
 
+  const prevU = u;
   u += (longForce / spec.mass + v * car.yawRate) * dt;
   v += (lateralForce / spec.mass - u * car.yawRate) * dt;
 
@@ -486,8 +505,8 @@ function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, 
   car.gLong = ((u - u0) / dt - v * car.yawRate) / 9.81;
   car.gLat = ((v - v0) / dt + u * car.yawRate) / 9.81;
 
-  // Kill jitter when almost stopped.
-  if (speed < 0.35 && input.throttle === 0 && brakePedal === 0) {
+  // Kill jitter when almost stopped (but allow rolling on noticeable slopes).
+  if (speed < 0.35 && input.throttle === 0 && brakePedal === 0 && !input.handbrake && Math.abs(gradeForward) < 0.03) {
     u = 0;
     v = 0;
     car.yawRate = 0;
@@ -496,7 +515,7 @@ function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, 
     car.rpm = damp(car.rpm, spec.idleRpm, 5, dt);
     if (car.gear < 0) car.gear = 1;
   }
-  if (brake > 0 && Math.sign(u) !== Math.sign(u + (longForce / spec.mass) * dt) && Math.abs(u) < 1.2) {
+  if (brake > 0 && Math.abs(prevU) >= 0.35 && Math.sign(prevU) !== Math.sign(u) && Math.abs(u) < 1.5) {
     u = 0;
   }
 
