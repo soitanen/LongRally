@@ -206,20 +206,32 @@ export const MITSUBISHI_EVO_X: CarSpec = {
   handbrakeStiffness: 0.62,
 };
 
-export const CAR_DEFS: CarDef[] = [
+const BUILTIN_CAR_DEFS: CarDef[] = [
   { id: 'vaz-21053', label: 'ВАЗ-21053', spec: VAZ_21053 },
   { id: 'lada-kalina-rally', label: 'Lada Kalina Rally 1600', spec: LADA_KALINA_RALLY },
   { id: 'mitsubishi-evo-x', label: 'Mitsubishi Lancer Evo X', spec: MITSUBISHI_EVO_X },
 ];
 
+export let CAR_DEFS: CarDef[] = BUILTIN_CAR_DEFS.slice();
 export const DEFAULT_CAR_ID = 'vaz-21053';
+
+let activeCarId = DEFAULT_CAR_ID;
+let activeSpec: CarSpec = VAZ_21053;
+/** Active car spec (mutable via setActiveCar). */
+export let CAR_SPEC: CarSpec = VAZ_21053;
+
+export function setCarDefs(defs: CarDef[]): void {
+  if (!defs.length) return;
+  CAR_DEFS = defs.slice();
+  const current = CAR_DEFS.find((c) => c.id === activeCarId) ?? CAR_DEFS[0];
+  activeCarId = current.id;
+  activeSpec = current.spec;
+  CAR_SPEC = current.spec;
+}
 
 export function getCarDef(id: string): CarDef {
   return CAR_DEFS.find((c) => c.id === id) ?? CAR_DEFS[0];
 }
-
-let activeCarId = DEFAULT_CAR_ID;
-let activeSpec: CarSpec = VAZ_21053;
 
 export function getActiveCarId(): string {
   return activeCarId;
@@ -236,9 +248,6 @@ export function setActiveCar(id: string): CarDef {
   CAR_SPEC = def.spec;
   return def;
 }
-
-/** Active car spec (mutable via setActiveCar). */
-export let CAR_SPEC: CarSpec = VAZ_21053;
 
 // Back-compat export name used by other modules.
 export const CAR = {

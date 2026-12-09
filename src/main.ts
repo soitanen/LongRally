@@ -12,9 +12,12 @@ import {
   getCarDef,
   resetCar,
   setActiveCar,
+  setCarDefs,
   simulateCar,
   speedOf,
+  type CarDef,
   type CarInput,
+  type CarSpec,
 } from './physics';
 import { Renderer } from './render';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
@@ -101,12 +104,93 @@ function applyCarSelection(id: string): void {
   const el = document.getElementById('car-name');
   if (el) el.textContent = def.spec.name;
 }
+function asTorqueCurve(v: unknown): [number, number][] | null {
+  if (!Array.isArray(v) || v.length < 2) return null;
+  const pts: [number, number][] = [];
+  for (const p of v) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const rpm = Number(p[0]);
+    const tq = Number(p[1]);
+    if (Number.isFinite(rpm) && Number.isFinite(tq)) pts.push([rpm, tq]);
+  }
+  return pts.length >= 2 ? pts.sort((a, b) => a[0] - b[0]) : null;
+}
+
+function asNumber(v: unknown, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function normalizeCarSpec(raw: any, fallback: CarSpec, name: string): CarSpec {
+  const gears = Array.isArray(raw?.gears) ? raw.gears.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0) : fallback.gears;
+  const torqueCurve = asTorqueCurve(raw?.torqueCurve) ?? fallback.torqueCurve;
+  const engineBraking = asTorqueCurve(raw?.engineBraking) ?? fallback.engineBraking;
+  return {
+    name,
+    mass: asNumber(raw?.mass, fallback.mass),
+    wheelbase: asNumber(raw?.wheelbase, fallback.wheelbase),
+    frontAxle: asNumber(raw?.frontAxle, fallback.frontAxle),
+    rearAxle: asNumber(raw?.rearAxle, fallback.rearAxle),
+    maxSteer: asNumber(raw?.maxSteer, fallback.maxSteer),
+    gears: gears.length ? gears : fallback.gears,
+    finalDrive: asNumber(raw?.finalDrive, fallback.finalDrive),
+    reverseRatio: asNumber(raw?.reverseRatio, fallback.reverseRatio),
+    tireRadius: asNumber(raw?.tireRadius, fallback.tireRadius),
+    idleRpm: asNumber(raw?.idleRpm, fallback.idleRpm),
+    redlineRpm: asNumber(raw?.redlineRpm, fallback.redlineRpm),
+    torqueCurve,
+    engineBraking,
+    efficiency: asNumber(raw?.efficiency, fallback.efficiency),
+    brakeForce: asNumber(raw?.brakeForce, fallback.brakeForce),
+    cornerStiffnessFront: asNumber(raw?.cornerStiffnessFront, fallback.cornerStiffnessFront),
+    cornerStiffnessRear: asNumber(raw?.cornerStiffnessRear, fallback.cornerStiffnessRear),
+    handbrakeGrip: asNumber(raw?.handbrakeGrip, fallback.handbrakeGrip),
+    handbrakeStiffness: asNumber(raw?.handbrakeStiffness, fallback.handbrakeStiffness),
+  };
+}
+
+async function loadCarCatalog(): Promise<void> {
+  if (location.protocol === 'file:') return;
+  const base = new URL('./cars/', location.href);
+  try {
+    const mr = await fetch(new URL('manifest.json', base), { cache: 'no-store' });
+    if (!mr.ok) return;
+    const manifest = await mr.json();
+    const entries: string[] = Array.isArray(manifest?.cars) ? manifest.cars.filter((x: unknown) => typeof x === 'string') : [];
+    if (!entries.length) return;
+    const defs: CarDef[] = [];
+    for (const entry of entries) {
+      try {
+        const cr = await fetch(new URL(entry, base), { cache: 'no-store' });
+        if (!cr.ok) continue;
+        const raw = await cr.json();
+        const id = typeof raw?.id === 'string' && raw.id ? raw.id : entry.replace(/\/car\.json$/i, '').replace(/[^a-z0-9._-]+/gi, '-');
+        const fallback = getCarDef(id).spec;
+        const name = typeof raw?.name === 'string' && raw.name ? raw.name : getCarDef(id).label;
+        const label = typeof raw?.label === 'string' && raw.label ? raw.label : name;
+        defs.push({ id, label, spec: normalizeCarSpec(raw, fallback, name) });
+      } catch (err) {
+        console.warn('[LongRally] car config skipped', entry, err);
+      }
+    }
+    if (defs.length) {
+      const current = getActiveCarId();
+      setCarDefs(defs);
+      applyCarSelection(current);
+      console.info('[LongRally] loaded cars from folder:', defs.map((d) => d.id).join(', '));
+    }
+  } catch (err) {
+    console.warn('[LongRally] car catalog unavailable', err);
+  }
+}
+
 applyCarSelection(loadSelectedCarId());
 
 boot();
 
 async function boot(): Promise<void> {
   hud.showLoading('Загрузка спецучастка…');
+  await loadCarCatalog();
   await refreshCustomMetas();
   if (initialTrackId) {
     if (await loadCustomStage(initialTrackId, true)) return;
@@ -215,7 +299,7 @@ function loadStage(seed: number, returnToMenu: boolean): void {
 
 async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boolean> {
   phase = 'loading';
-  hud.showLoading('Загрузка вашей трассы…');
+  hud.showLoading('Загрузка своей трассы…');
   hud.setHudVisible(false);
   try {
     const record = bundledRecords.get(id) ?? await loadCustomTrack(id);
