@@ -456,6 +456,9 @@ export class Hud {
     const mu = Math.max(0.2, grip);
     const total = Math.hypot(car.gLat, car.gLong);
     const ratio = total / mu;
+    // Outer ring is fixed at 1.0 g so grip drop on low-mu surfaces is visible.
+    const gScale = 1.0;
+    const toR = (g: number) => clamp(g / gScale, -1.3, 1.3) * r;
 
     // Light smoothing so the dot reads clearly at 60 fps; the raw physics
     // values are sampled every step and would otherwise jitter.
@@ -472,7 +475,7 @@ export class Hud {
     const r = size * 0.36;
     ctx.clearRect(0, 0, size, size);
 
-    // Dial face and the half-load reference ring.
+    // Dial face and the 0.5 g reference ring.
     const face = ctx.createRadialGradient(cx, cy, r * 0.12, cx, cy, r);
     face.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
     face.addColorStop(1, 'rgba(255, 255, 255, 0.012)');
@@ -499,12 +502,23 @@ export class Hud {
     ctx.lineTo(cx, cy + r * 1.14);
     ctx.stroke();
 
-    // The ring itself is the surface's grip limit.
+    // Outer ring = 1.0 g reference (fixed).
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = 'rgba(243, 235, 217, 0.46)';
     ctx.stroke();
+
+    // Current surface grip limit ring (helps see grip drop vs 1g).
+    const gripR = r * clamp(mu / gScale, 0.15, 1.3);
+    ctx.beginPath();
+    ctx.arc(cx, cy, gripR, 0, Math.PI * 2);
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = ratio > 1.01 ? 'rgba(255, 107, 87, 0.55)' : 'rgba(255, 190, 118, 0.38)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+
     if (ratio > 1.01) {
       ctx.beginPath();
       ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
@@ -528,10 +542,10 @@ export class Hud {
     const n = this.gripTrail.length / 2;
     for (let i = 1; i < n; i++) {
       const a = i / n;
-      const x0 = cx + clamp(this.gripTrail[(i - 1) * 2] / mu, -1.3, 1.3) * r;
-      const y0 = cy - clamp(this.gripTrail[(i - 1) * 2 + 1] / mu, -1.3, 1.3) * r;
-      const x1 = cx + clamp(this.gripTrail[i * 2] / mu, -1.3, 1.3) * r;
-      const y1 = cy - clamp(this.gripTrail[i * 2 + 1] / mu, -1.3, 1.3) * r;
+      const x0 = cx + toR(this.gripTrail[(i - 1) * 2]);
+      const y0 = cy - toR(this.gripTrail[(i - 1) * 2 + 1]);
+      const x1 = cx + toR(this.gripTrail[i * 2]);
+      const y1 = cy - toR(this.gripTrail[i * 2 + 1]);
       ctx.beginPath();
       ctx.moveTo(x0, y0);
       ctx.lineTo(x1, y1);
@@ -540,8 +554,8 @@ export class Hud {
       ctx.stroke();
     }
 
-    const dotX = cx + clamp(this.gripLat / mu, -1.3, 1.3) * r;
-    const dotY = cy - clamp(this.gripLong / mu, -1.3, 1.3) * r;
+    const dotX = cx + toR(this.gripLat);
+    const dotY = cy - toR(this.gripLong);
     const dotColor = ratio > 1.01 ? '#ff6b57' : ratio > 0.85 ? '#ffbe76' : '#74dc96';
     ctx.save();
     ctx.shadowColor = dotColor;
