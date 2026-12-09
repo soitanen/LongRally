@@ -1,0 +1,898 @@
+import { clamp, damp, fbm, makeRng, pick, randRange, TAU, wrapAngle } from './math';
+
+export type SurfaceKind = 'gravel' | 'tarmac';
+export type DrivingSurface = SurfaceKind | 'grass' | 'forest';
+
+export interface TrackSample {
+  x: number;
+  y: number;
+  dirX: number;
+  dirY: number;
+  /** Unit vector pointing to the right of the driving direction. */
+  nx: number;
+  ny: number;
+  /** Half width of the drivable road, metres. */
+  halfWidth: number;
+  /** Distance from the start along the centreline. */
+  s: number;
+  /** Signed curvature, 1/m. Positive turns right on screen. */
+  curvature: number;
+  surface: SurfaceKind;
+}
+
+export interface PaceNote {
+  s: number;
+  dir: -1 | 1;
+  severity: number;
+  radius: number;
+  lengthM: number;
+  cornerIndex: number;
+}
+
+export interface SurfaceRun {
+  from: number;
+  to: number;
+  surface: SurfaceKind;
+}
+
+export interface Tree {
+  x: number;
+  y: number;
+  r: number;
+  tone: number;
+  kind: 0 | 1;
+}
+
+export interface Prop {
+  x: number;
+  y: number;
+  s: number;
+  kind: 'rock' | 'bush' | 'pole';
+  size: number;
+  seed: number;
+}
+
+export interface Track {
+  /** The seed the player asked for; stable identity for records and the URL. */
+  seed: number;
+  /** Seed actually used for generation (grows by 7919 on self-intersection retries). */
+  genSeed: number;
+  /** Set for stages drawn by hand in the editor; used for storage and the URL. */
+  customId?: string;
+  name: string;
+  samples: TrackSample[];
+  length: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+  notes: PaceNote[];
+  checkpoints: number[];
+  surfaceRuns: SurfaceRun[];
+  props: Prop[];
+  trees: Tree[];
+  treeGrid: Map<string, Tree[]>;
+  treeCell: number;
+  startS: number;
+  finishS: number;
+}
+
+const SAMPLE_STEP = 3;
+const TARGET_LENGTH = 6900;
+const ORBIT_RADIUS = 1500;
+
+const NAME_A = [
+  'Медвежий',
+  'Каменный',
+  'Сухой',
+  'Сосновый',
+  'Забытый',
+  'Волчий',
+  'Красный',
+  'Тихий',
+  'Старый',
+  'Лисий',
+  'Гнилой',
+  'Северный',
+];
+const NAME_B = [
+  'лог',
+  'брод',
+  'овраг',
+  'гребень',
+  'мост',
+  'тракт',
+  'карьер',
+  'перевал',
+  'бугор',
+  'разлом',
+  'просёлок',
+  'хребет',
+];
+
+interface Section {
+  length: number;
+  turn: number;
+}
+
+function buildSections(rng: () => number): Section[] {
+  const sections: Section[] = [{ length: 230, turn: 0 }];
+  let total = 230;
+  let drift = 0;
+  let lastDir: -1 | 1 = rng() < 0.5 ? -1 : 1;
+
+  while (total < TARGET_LENGTH - 320) {
+    const roll = rng();
+    let length: number;
+    let turn: number;
+
+    if (roll < 0.2) {
+      // Straight or barely bending.
+      length = randRange(rng, 70, 190);
+      turn = randRange(rng, -0.12, 0.12);
+    } else if (roll < 0.46) {
+      // Fast flowing bend.
+      length = randRange(rng, 100, 210);
+      turn = randRange(rng, 0.22, 0.6);
+    } else if (roll < 0.72) {
+      // Medium corner.
+      length = randRange(rng, 80, 160);
+      turn = randRange(rng, 0.5, 1.05);
+    } else if (roll < 0.91) {
+      // Slow, tight corner.
+      length = randRange(rng, 55, 120);
+      turn = randRange(rng, 0.9, 1.6);
+    } else {
+      // Hairpin.
+      length = randRange(rng, 48, 78);
+      turn = randRange(rng, 2.15, 2.9);
+    }
+
+    let dir: -1 | 1;
+    if (Math.abs(drift) > 1.1) {
+      dir = drift > 0 ? -1 : 1;
+    } else if (rng() < 0.58) {
+      dir = lastDir === 1 ? -1 : 1;
+    } else {
+      dir = lastDir;
+    }
+    lastDir = dir;
+
+    const signedTurn = Math.abs(turn) * dir;
+    sections.push({ length, turn: signedTurn });
+    drift += signedTurn * 0.55;
+    drift *= 0.8;
+    total += length;
+  }
+
+  sections.push({ length: 340, turn: 0 });
+  return sections;
+}
+
+export interface RawTrack {
+  samples: TrackSample[];
+  surfaceRuns: SurfaceRun[];
+  length: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+}
+
+export interface CustomTrackPoint {
+  /** Position in satellite-image pixels. */
+  x: number;
+  y: number;
+  /** Material of the section that starts at this point. */
+  surface: SurfaceKind;
+}
+
+export interface CustomPathInput {
+  points: CustomTrackPoint[];
+  /** Metres per image pixel (set by calibrating the satellite shot). */
+  scale: number;
+  /** Base half width of the road, metres. */
+  halfWidth: number;
+}
+
+function buildPath(seed: number): RawTrack {
+  const rng = makeRng(seed);
+  const sections = buildSections(rng);
+
+  // Target curvature per sample, then softly rounded so corners flow.
+  const target: number[] = [];
+  for (const section of sections) {
+    const n = Math.max(1, Math.round(section.length / SAMPLE_STEP));
+    const k = section.turn / (n * SAMPLE_STEP);
+    for (let i = 0; i < n; i++) target.push(k);
+  }
+
+  const smooth: number[] = new Array(target.length).fill(0);
+  const window = 4;
+  for (let i = 0; i < target.length; i++) {
+    let sum = 0;
+    let count = 0;
+    for (let j = -window; j <= window; j++) {
+      const idx = i + j;
+      if (idx >= 0 && idx < target.length) {
+        sum += target[idx];
+        count++;
+      }
+    }
+    smooth[i] = sum / count;
+  }
+
+  const samples: TrackSample[] = [];
+  let x = ORBIT_RADIUS;
+  let y = 0;
+  let heading = -Math.PI / 2;
+  let s = 0;
+  const widthPhase = rng() * TAU;
+  const widthPhase2 = rng() * TAU;
+
+  for (let i = 0; i < smooth.length; i++) {
+    const k = smooth[i];
+    heading += k * SAMPLE_STEP;
+
+    // Gently keep the stage orbiting a big open loop so it never folds on itself.
+    const desired = Math.atan2(y, x) - Math.PI / 2;
+    const err = wrapAngle(desired - heading);
+    heading += clamp(err, -0.55, 0.55) * 0.045;
+
+    const dirX = Math.cos(heading);
+    const dirY = Math.sin(heading);
+    const halfWidth =
+      3.75 +
+      0.38 * Math.sin(s * 0.0062 + widthPhase) +
+      0.18 * Math.sin(s * 0.019 + widthPhase2);
+
+    samples.push({
+      x,
+      y,
+      dirX,
+      dirY,
+      nx: -dirY,
+      ny: dirX,
+      halfWidth,
+      s,
+      curvature: k,
+      surface: 'gravel',
+    });
+
+    x += dirX * SAMPLE_STEP;
+    y += dirY * SAMPLE_STEP;
+    s += SAMPLE_STEP;
+  }
+
+  // Recompute curvature from the integrated heading so it matches the drawn line.
+  for (let i = 1; i < samples.length - 1; i++) {
+    const a = samples[i - 1];
+    const b = samples[i + 1];
+    samples[i].curvature = wrapAngle(Math.atan2(b.dirY, b.dirX) - Math.atan2(a.dirY, a.dirX)) / (2 * SAMPLE_STEP);
+  }
+  if (samples.length > 1) {
+    samples[0].curvature = samples[1].curvature;
+    samples[samples.length - 1].curvature = samples[samples.length - 2].curvature;
+  }
+
+  // Alternate gravel and tarmac sections.
+  let cursor = 0;
+  let surface: SurfaceKind = 'gravel';
+  while (cursor < samples.length) {
+    const runM = surface === 'gravel' ? randRange(rng, 260, 760) : randRange(rng, 190, 480);
+    const count = Math.max(1, Math.round(runM / SAMPLE_STEP));
+    const end = Math.min(samples.length, cursor + count);
+    for (let i = cursor; i < end; i++) samples[i].surface = surface;
+    cursor = end;
+    if (rng() < 0.72) surface = surface === 'gravel' ? 'tarmac' : 'gravel';
+  }
+
+  // Lightly widen tarmac and narrow the tightest gravel bends.
+  for (const sample of samples) {
+    const k = Math.abs(sample.curvature);
+    const tighten = clamp(k * 30, 0, 0.55);
+    sample.halfWidth = clamp(sample.halfWidth - tighten, 3.1, 4.7);
+  }
+
+  const surfaceRuns: SurfaceRun[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const kind = samples[i].surface;
+    const last = surfaceRuns[surfaceRuns.length - 1];
+    if (!last || last.surface !== kind) surfaceRuns.push({ from: i, to: i + 1, surface: kind });
+    else last.to = i + 1;
+  }
+
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const sample of samples) {
+    x0 = Math.min(x0, sample.x);
+    y0 = Math.min(y0, sample.y);
+    x1 = Math.max(x1, sample.x);
+    y1 = Math.max(y1, sample.y);
+  }
+  const margin = 260;
+  return {
+    samples,
+    surfaceRuns,
+    length: s,
+    bbox: { x0: x0 - margin, y0: y0 - margin, x1: x1 + margin, y1: y1 + margin },
+  };
+}
+
+/**
+ * Build a smooth stage from points traced over a satellite image.
+ * Points and scale are in image space; the returned samples are world metres.
+ */
+export function buildCustomRaw(input: CustomPathInput): RawTrack | null {
+  const scale = input.scale;
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+
+  const clean: CustomTrackPoint[] = [];
+  for (const point of input.points) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    const last = clean[clean.length - 1];
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 0.5) continue;
+    clean.push({
+      x: point.x,
+      y: point.y,
+      surface: point.surface === 'tarmac' ? 'tarmac' : 'gravel',
+    });
+  }
+  const n = clean.length;
+  if (n < 2) return null;
+
+  // Reflected phantom points keep the spline tangent natural at both ends.
+  const at = (i: number): { x: number; y: number } => {
+    if (i < 0) return { x: 2 * clean[0].x - clean[1].x, y: 2 * clean[0].y - clean[1].y };
+    if (i >= n) return { x: 2 * clean[n - 1].x - clean[n - 2].x, y: 2 * clean[n - 1].y - clean[n - 2].y };
+    return clean[i];
+  };
+
+  // Dense centripetal Catmull-Rom sampling, tagged by source section.
+  const denseX: number[] = [];
+  const denseY: number[] = [];
+  const denseSeg: number[] = [];
+  const alpha = 0.5;
+
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = at(i - 1);
+    const p1 = at(i);
+    const p2 = at(i + 1);
+    const p3 = at(i + 2);
+    const d01 = Math.max(1e-4, Math.hypot(p1.x - p0.x, p1.y - p0.y) ** alpha);
+    const d12 = Math.max(1e-4, Math.hypot(p2.x - p1.x, p2.y - p1.y) ** alpha);
+    const d23 = Math.max(1e-4, Math.hypot(p3.x - p2.x, p3.y - p2.y) ** alpha);
+    const t0 = 0;
+    const t1 = t0 + d01;
+    const t2 = t1 + d12;
+    const t3 = t2 + d23;
+    const segmentPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const steps = clamp(Math.ceil((segmentPx * scale) / 1.5), 4, 180);
+
+    for (let j = 0; j < steps; j++) {
+      const t = t1 + ((t2 - t1) * j) / steps;
+      const a1x = ((t1 - t) * p0.x + (t - t0) * p1.x) / (t1 - t0);
+      const a1y = ((t1 - t) * p0.y + (t - t0) * p1.y) / (t1 - t0);
+      const a2x = ((t2 - t) * p1.x + (t - t1) * p2.x) / (t2 - t1);
+      const a2y = ((t2 - t) * p1.y + (t - t1) * p2.y) / (t2 - t1);
+      const a3x = ((t3 - t) * p2.x + (t - t2) * p3.x) / (t3 - t2);
+      const a3y = ((t3 - t) * p2.y + (t - t2) * p3.y) / (t3 - t2);
+      const b1x = ((t2 - t) * a1x + (t - t0) * a2x) / (t2 - t0);
+      const b1y = ((t2 - t) * a1y + (t - t0) * a2y) / (t2 - t0);
+      const b2x = ((t3 - t) * a2x + (t - t1) * a3x) / (t3 - t1);
+      const b2y = ((t3 - t) * a2y + (t - t1) * a3y) / (t3 - t1);
+      denseX.push(((t2 - t) * b1x + (t - t1) * b2x) / (t2 - t1));
+      denseY.push(((t2 - t) * b1y + (t - t1) * b2y) / (t2 - t1));
+      denseSeg.push(i);
+    }
+  }
+  denseX.push(clean[n - 1].x);
+  denseY.push(clean[n - 1].y);
+  denseSeg.push(n - 2);
+
+  // Resample at the same ~3 m spacing the rest of the game uses.
+  const cumulative: number[] = [0];
+  for (let i = 1; i < denseX.length; i++) {
+    cumulative.push(
+      cumulative[i - 1] + Math.hypot(denseX[i] - denseX[i - 1], denseY[i] - denseY[i - 1]) * scale,
+    );
+  }
+  const total = cumulative[cumulative.length - 1];
+  if (!Number.isFinite(total) || total < 40 || total > 30000) return null;
+
+  const count = Math.max(2, Math.round(total / SAMPLE_STEP) + 1);
+  const step = total / (count - 1);
+  const px = new Array<number>(count);
+  const py = new Array<number>(count);
+  const surfaceOf = new Array<SurfaceKind>(count);
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    const target = i === count - 1 ? total : i * step;
+    while (cursor < denseX.length - 2 && cumulative[cursor + 1] < target) cursor++;
+    const span = cumulative[cursor + 1] - cumulative[cursor];
+    const f = span > 1e-9 ? clamp((target - cumulative[cursor]) / span, 0, 1) : 0;
+    px[i] = denseX[cursor] + (denseX[cursor + 1] - denseX[cursor]) * f;
+    py[i] = denseY[cursor] + (denseY[cursor + 1] - denseY[cursor]) * f;
+    surfaceOf[i] = clean[clamp(denseSeg[cursor], 0, n - 2)].surface;
+  }
+
+  const rawHeadings = new Array<number>(count);
+  for (let i = 0; i < count; i++) {
+    const a = Math.max(0, i - 1);
+    const b = Math.min(count - 1, i + 1);
+    const dx = px[b] - px[a];
+    const dy = py[b] - py[a];
+    rawHeadings[i] = Math.abs(dx) + Math.abs(dy) > 1e-9 ? Math.atan2(dy, dx) : 0;
+  }
+  const headings = new Array<number>(count);
+  for (let i = 0; i < count; i++) {
+    let sx = 0;
+    let sy = 0;
+    for (let j = -2; j <= 2; j++) {
+      const h = rawHeadings[clamp(i + j, 0, count - 1)];
+      sx += Math.cos(h);
+      sy += Math.sin(h);
+    }
+    headings[i] = Math.atan2(sy, sx);
+  }
+  const rawCurvature = new Array<number>(count);
+  for (let i = 0; i < count; i++) {
+    const a = Math.max(0, i - 1);
+    const b = Math.min(count - 1, i + 1);
+    const denom = Math.max(1e-6, (b - a) * step);
+    rawCurvature[i] = wrapAngle(headings[b] - headings[a]) / denom;
+  }
+  const curvature = new Array<number>(count);
+  for (let i = 0; i < count; i++) {
+    let sum = 0;
+    let weightSum = 0;
+    for (let j = -3; j <= 3; j++) {
+      const weight = 1 / (1 + Math.abs(j));
+      sum += rawCurvature[clamp(i + j, 0, count - 1)] * weight;
+      weightSum += weight;
+    }
+    curvature[i] = sum / weightSum;
+  }
+
+  const baseHalf = clamp(input.halfWidth, 2.4, 6.2);
+  const samples: TrackSample[] = [];
+  for (let i = 0; i < count; i++) {
+    const k = curvature[i];
+    const heading = headings[i];
+    const halfWidth = clamp(baseHalf - clamp(Math.abs(k) * 30, 0, 0.8), 2.3, baseHalf);
+    samples.push({
+      x: px[i] * scale,
+      y: py[i] * scale,
+      dirX: Math.cos(heading),
+      dirY: Math.sin(heading),
+      nx: -Math.sin(heading),
+      ny: Math.cos(heading),
+      halfWidth,
+      s: i * step,
+      curvature: k,
+      surface: surfaceOf[i],
+    });
+  }
+
+  const surfaceRuns: SurfaceRun[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const kind = samples[i].surface;
+    const last = surfaceRuns[surfaceRuns.length - 1];
+    if (!last || last.surface !== kind) surfaceRuns.push({ from: i, to: i + 1, surface: kind });
+    else last.to = i + 1;
+  }
+
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const sample of samples) {
+    x0 = Math.min(x0, sample.x);
+    y0 = Math.min(y0, sample.y);
+    x1 = Math.max(x1, sample.x);
+    y1 = Math.max(y1, sample.y);
+  }
+  const margin = 260;
+  return {
+    samples,
+    surfaceRuns,
+    length: total,
+    bbox: { x0: x0 - margin, y0: y0 - margin, x1: x1 + margin, y1: y1 + margin },
+  };
+}
+
+/** True when the stage folds back onto itself or ends where it started. */
+function isSane(raw: RawTrack): boolean {
+  const { samples, bbox } = raw;
+  if (bbox.x1 - bbox.x0 > 7000 || bbox.y1 - bbox.y0 > 7000) return false;
+
+  const cell = 22;
+  const grid = new Map<string, number[]>();
+  const key = (cx: number, cy: number) => `${cx},${cy}`;
+  for (let i = 0; i < samples.length; i += 2) {
+    const cx = Math.floor(samples[i].x / cell);
+    const cy = Math.floor(samples[i].y / cell);
+    const k = key(cx, cy);
+    const arr = grid.get(k);
+    if (arr) arr.push(i);
+    else grid.set(k, [i]);
+  }
+
+  for (let i = 0; i < samples.length; i += 2) {
+    const a = samples[i];
+    const cx = Math.floor(a.x / cell);
+    const cy = Math.floor(a.y / cell);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const arr = grid.get(key(cx + ox, cy + oy));
+        if (!arr) continue;
+        for (const j of arr) {
+          if (Math.abs(i - j) < 45) continue;
+          const b = samples[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          if (dx * dx + dy * dy < 26 * 26) return false;
+        }
+      }
+    }
+  }
+
+  const start = samples[6];
+  const finish = samples[samples.length - 6];
+  const gap = Math.hypot(start.x - finish.x, start.y - finish.y);
+  if (gap < 180) return false;
+
+  // The finish should point away from the start rather than straight back at it.
+  const toStartX = start.x - finish.x;
+  const toStartY = start.y - finish.y;
+  if (finish.dirX * toStartX + finish.dirY * toStartY > 0) return false;
+
+  return true;
+}
+
+export function extractNotes(samples: TrackSample[]): PaceNote[] {
+  const notes: PaceNote[] = [];
+  const threshold = 0.0038;
+  const minRun = 4;
+  const mergeGap = 10;
+  let i = 0;
+
+  while (i < samples.length) {
+    if (Math.abs(samples[i].curvature) < threshold) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < samples.length && Math.abs(samples[j].curvature) >= threshold) j++;
+
+    let runStart = i;
+    let runEnd = j;
+    while (runStart < runEnd && Math.abs(samples[runStart].curvature) < threshold * 1.2) runStart++;
+    while (runEnd > runStart && Math.abs(samples[runEnd - 1].curvature) < threshold * 1.2) runEnd--;
+
+    if (runEnd - runStart >= minRun) {
+      const last = notes[notes.length - 1];
+      const startS = samples[runStart].s;
+      if (last && startS - last.s < mergeGap) {
+        // Same corner, continue it if the direction agrees.
+        let sum = 0;
+        for (let q = runStart; q < runEnd; q++) {
+          if (Math.sign(samples[q].curvature) === last.dir) sum += Math.abs(samples[q].curvature);
+        }
+        if (sum > 0) {
+          const radius = 1 / Math.max(0.0001, sum / (runEnd - runStart));
+          last.radius = Math.min(last.radius, radius);
+          last.severity = severityFor(last.radius);
+          last.lengthM += (runEnd - runStart) * SAMPLE_STEP;
+        }
+      } else {
+        const mags: number[] = [];
+        for (let q = runStart; q < runEnd; q++) mags.push(Math.abs(samples[q].curvature));
+        mags.sort((a, b) => a - b);
+        const peak = mags[Math.floor(mags.length * 0.8)] ?? mags[mags.length - 1];
+        const radius = 1 / Math.max(0.0005, peak);
+        notes.push({
+          s: startS,
+          dir: samples[runStart].curvature >= 0 ? 1 : -1,
+          severity: severityFor(radius),
+          radius,
+          lengthM: (runEnd - runStart) * SAMPLE_STEP,
+          cornerIndex: notes.length,
+        });
+      }
+    }
+    i = Math.max(j, i + 1);
+  }
+
+  return notes;
+}
+
+function severityFor(radius: number): number {
+  if (radius < 28) return 6;
+  if (radius < 44) return 5;
+  if (radius < 68) return 4;
+  if (radius < 100) return 3;
+  if (radius < 155) return 2;
+  return 1;
+}
+
+function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
+  const grid = new Map<string, Tree[]>();
+  for (const tree of trees) {
+    const k = `${Math.floor(tree.x / cell)},${Math.floor(tree.y / cell)}`;
+    const arr = grid.get(k);
+    if (arr) arr.push(tree);
+    else grid.set(k, [tree]);
+  }
+  return grid;
+}
+
+function generateTrees(raw: RawTrack, seed: number): Tree[] {
+  const rng = makeRng(seed ^ 0x9e3779b9);
+  const { samples, bbox } = raw;
+  const trees: Tree[] = [];
+
+  const cell = 24;
+  const roadGrid = new Map<string, number[]>();
+  for (let i = 0; i < samples.length; i++) {
+    const k = `${Math.floor(samples[i].x / cell)},${Math.floor(samples[i].y / cell)}`;
+    const arr = roadGrid.get(k);
+    if (arr) arr.push(i);
+    else roadGrid.set(k, [i]);
+  }
+
+  const nearRoad = (x: number, y: number): boolean => {
+    const cx = Math.floor(x / cell);
+    const cy = Math.floor(y / cell);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const arr = roadGrid.get(`${cx + ox},${cy + oy}`);
+        if (!arr) continue;
+        for (const idx of arr) {
+          const sample = samples[idx];
+          const dx = x - sample.x;
+          const dy = y - sample.y;
+          if (dx * dx + dy * dy < (sample.halfWidth + 5.5) ** 2) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const spacing = 13;
+  // Very large hand-drawn worlds should not stall the browser; the forest
+  // simply stops growing once the budget is spent.
+  const maxTrees = 70000;
+  outer: for (let gy = bbox.y0; gy < bbox.y1; gy += spacing) {
+    for (let gx = bbox.x0; gx < bbox.x1; gx += spacing) {
+      const x = clamp(gx + randRange(rng, -4.5, 4.5), bbox.x0, bbox.x1);
+      const y = clamp(gy + randRange(rng, -4.5, 4.5), bbox.y0, bbox.y1);
+      const density = fbm(x / 210, y / 210, seed + 31, 4);
+      const forest = fbm(x / 640, y / 640, seed + 77, 3);
+      const threshold = 0.5 - (forest - 0.5) * 0.42;
+      if (density < threshold) continue;
+      if (nearRoad(x, y)) continue;
+      trees.push({
+        x,
+        y,
+        r: randRange(rng, 2.4, 5.2),
+        tone: rng(),
+        kind: rng() < 0.22 ? 1 : 0,
+      });
+      if (trees.length >= maxTrees) break outer;
+    }
+  }
+  return trees;
+}
+
+function generateProps(raw: RawTrack, seed: number): Prop[] {
+  const rng = makeRng(seed ^ 0x51ed270b);
+  const props: Prop[] = [];
+  const count = Math.round(raw.length / 14);
+  for (let i = 0; i < count; i++) {
+    const s = randRange(rng, 10, raw.length - 10);
+    const idx = clamp(Math.round(s / SAMPLE_STEP), 0, raw.samples.length - 1);
+    const sample = raw.samples[idx];
+    const side = rng() < 0.5 ? -1 : 1;
+    const offset = sample.halfWidth + randRange(rng, 1.2, 5.5);
+    const x = sample.x + sample.nx * offset * side;
+    const y = sample.y + sample.ny * offset * side;
+    const roll = rng();
+    props.push({
+      x,
+      y,
+      s: sample.s,
+      kind: roll < 0.38 ? 'rock' : roll < 0.82 ? 'bush' : 'pole',
+      size: randRange(rng, 0.35, 1.1),
+      seed: rng(),
+    });
+  }
+  return props;
+}
+
+export function generateTrack(seed: number): Track {
+  let raw: RawTrack | null = null;
+  let usedSeed = seed;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    usedSeed = (seed + attempt * 7919) >>> 0;
+    const candidate = buildPath(usedSeed);
+    if (isSane(candidate)) {
+      raw = candidate;
+      break;
+    }
+  }
+  if (!raw) {
+    usedSeed = seed;
+    raw = buildPath(seed);
+  }
+
+  const rng = makeRng(usedSeed);
+  const trees = generateTrees(raw, usedSeed);
+  const treeCell = 64;
+  const name = `${pick(rng, NAME_A)} ${pick(rng, NAME_B)}`;
+  const length = raw.length;
+
+  return {
+    seed: seed >>> 0,
+    genSeed: usedSeed,
+    name,
+    samples: raw.samples,
+    length,
+    bbox: raw.bbox,
+    notes: extractNotes(raw.samples),
+    checkpoints: [length / 3, (length * 2) / 3],
+    surfaceRuns: raw.surfaceRuns,
+    props: generateProps(raw, usedSeed),
+    trees,
+    treeGrid: buildTreeGrid(trees, treeCell),
+    treeCell,
+    startS: 10,
+    finishS: length - 14,
+  };
+}
+
+export interface CustomTrackOptions {
+  name: string;
+  /** Numeric identity used for the URL, records and deterministic scenery. */
+  seed: number;
+  /** Stable string id used by the editor and the menu. */
+  customId: string;
+}
+
+/** Fully playable stage from hand-traced points. Throws when the path is unusable. */
+export function generateCustomTrack(input: CustomPathInput, options: CustomTrackOptions): Track {
+  const raw = buildCustomRaw(input);
+  if (!raw) throw new Error('custom-track-invalid');
+
+  const seed = (options.seed >>> 0) || 1;
+  const trees = generateTrees(raw, seed);
+  const treeCell = 64;
+  const length = raw.length;
+  const startS = Math.max(4, Math.min(10, length * 0.02));
+  const finishS = length - Math.max(8, Math.min(14, length * 0.02));
+
+  return {
+    seed,
+    genSeed: seed,
+    customId: options.customId,
+    name: options.name.trim() || 'Моя трасса',
+    samples: raw.samples,
+    length,
+    bbox: raw.bbox,
+    notes: extractNotes(raw.samples),
+    checkpoints: [length / 3, (length * 2) / 3],
+    surfaceRuns: raw.surfaceRuns,
+    props: generateProps(raw, seed),
+    trees,
+    treeGrid: buildTreeGrid(trees, treeCell),
+    treeCell,
+    startS,
+    finishS,
+  };
+}
+
+export interface TrackQuery {
+  index: number;
+  s: number;
+  lateral: number;
+  distance: number;
+  sample: TrackSample;
+}
+
+/** Nearest centreline point. `hint` is the previous index for a fast local search. */
+export function queryTrack(track: Track, x: number, y: number, hint = -1): TrackQuery {
+  const samples = track.samples;
+  const n = samples.length;
+  let best = Infinity;
+  let bestIndex = 0;
+
+  const scan = (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const sample = samples[i];
+      const dx = x - sample.x;
+      const dy = y - sample.y;
+      const d = dx * dx + dy * dy;
+      if (d < best) {
+        best = d;
+        bestIndex = i;
+      }
+    }
+  };
+
+  if (hint >= 0) {
+    const radius = 90;
+    scan(Math.max(0, hint - radius), Math.min(n, hint + radius + 1));
+    if (best > 70 * 70) scan(0, n);
+  } else {
+    scan(0, n);
+  }
+
+  const sample = samples[bestIndex];
+  const dx = x - sample.x;
+  const dy = y - sample.y;
+  return {
+    index: bestIndex,
+    s: sample.s,
+    lateral: dx * sample.nx + dy * sample.ny,
+    distance: Math.sqrt(best),
+    sample,
+  };
+}
+
+export function surfaceParams(surface: DrivingSurface) {
+  switch (surface) {
+    case 'tarmac':
+      return { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1, label: 'Асфальт' };
+    case 'gravel':
+      return { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6, label: 'Гравий' };
+    case 'grass':
+      return { grip: 0.65, rolling: 4.2, drag: 0.0045, roughness: 1, label: 'Обочина' };
+    default:
+      return { grip: 0.65, rolling: 9, drag: 0.011, roughness: 1.4, label: 'Лес' };
+  }
+}
+
+export interface SurfaceInfo {
+  surface: DrivingSurface;
+  onRoad: boolean;
+  offset: number;
+}
+
+export function surfaceAt(track: Track, query: TrackQuery): SurfaceInfo {
+  const sample = query.sample;
+  const abs = Math.abs(query.lateral);
+  if (abs <= sample.halfWidth) {
+    return { surface: sample.surface, onRoad: true, offset: query.lateral };
+  }
+  if (abs <= sample.halfWidth + 7) {
+    return { surface: 'grass', onRoad: false, offset: query.lateral };
+  }
+  return { surface: 'forest', onRoad: false, offset: query.lateral };
+}
+
+/** Visible trees for a world-space rectangle. */
+export function treesInRect(track: Track, x0: number, y0: number, x1: number, y1: number, out: Tree[]): Tree[] {
+  out.length = 0;
+  const cell = track.treeCell;
+  const cx0 = Math.floor(x0 / cell);
+  const cy0 = Math.floor(y0 / cell);
+  const cx1 = Math.floor(x1 / cell);
+  const cy1 = Math.floor(y1 / cell);
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const arr = track.treeGrid.get(`${cx},${cy}`);
+      if (!arr) continue;
+      for (const tree of arr) {
+        if (tree.x >= x0 && tree.x <= x1 && tree.y >= y0 && tree.y <= y1) out.push(tree);
+      }
+    }
+  }
+  return out;
+}
+
+/** Helper for the renderer: index range near a distance along the stage. */
+export function indexAtS(track: Track, s: number): number {
+  return clamp(Math.round(s / SAMPLE_STEP), 0, track.samples.length - 1);
+}
+
+export function sampleAtS(track: Track, s: number): TrackSample {
+  return track.samples[indexAtS(track, s)];
+}
+
+export { SAMPLE_STEP };

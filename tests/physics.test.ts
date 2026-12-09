@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { createCar, simulateCar, speedKmh } from '../src/physics';
+import type { SurfaceGrip } from '../src/physics';
+
+const gravel: SurfaceGrip = { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6 };
+const tarmac: SurfaceGrip = { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1 };
+const noInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+const dt = 1 / 60;
+
+function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof noInput, surface = gravel) {
+  const steps = Math.round(seconds / dt);
+  for (let i = 0; i < steps; i++) simulateCar(car, input, surface, dt);
+}
+
+function finite(car: ReturnType<typeof createCar>) {
+  assert.ok(Number.isFinite(car.x), 'x finite');
+  assert.ok(Number.isFinite(car.y), 'y finite');
+  assert.ok(Number.isFinite(car.heading), 'heading finite');
+  assert.ok(Number.isFinite(car.vx) && Number.isFinite(car.vy), 'velocity finite');
+  assert.ok(Number.isFinite(car.yawRate), 'yawRate finite');
+}
+
+// 1. Full throttle acceleration on gravel.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 12, { ...noInput, throttle: 1 });
+  finite(car);
+  const kmh = speedKmh(car);
+  // VAZ-21053 (71 hp) is not a rocket: ~90+ km/h in 12s on gravel is realistic.
+  assert.ok(kmh > 85, `should reach over 85 km/h, got ${kmh.toFixed(1)}`);
+  assert.ok(kmh < 150, `should not be absurdly fast, got ${kmh.toFixed(1)}`);
+  assert.ok(Math.abs(car.y) < 8, `should track straight, y=${car.y.toFixed(2)}`);
+  console.log(`acceleration: ${kmh.toFixed(1)} km/h in 12 s, lateral drift ${car.y.toFixed(2)} m`);
+}
+
+// 2. Braking distance from ~110 km/h.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 8, { ...noInput, throttle: 1 });
+  const v0 = speedKmh(car);
+  const x0 = car.x;
+  for (let i = 0; i < 600 && speedKmh(car) > 2; i++) {
+    simulateCar(car, { ...noInput, brake: 1 }, gravel, dt);
+  }
+  const distance = car.x - x0;
+  finite(car);
+  assert.ok(speedKmh(car) < 5, `should stop, got ${speedKmh(car).toFixed(1)} km/h`);
+  assert.ok(distance > 25 && distance < 110, `braking distance ${distance.toFixed(1)} m`);
+  console.log(`braking: ${v0.toFixed(0)} km/h -> 0 in ${distance.toFixed(1)} m`);
+}
+
+// 3. Steady-ish turn without handbrake.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 5, { ...noInput, throttle: 1 });
+  const heading0 = car.heading;
+  run(car, 2.5, { ...noInput, throttle: 0.45, steer: 1 });
+  finite(car);
+  const turn = car.heading - heading0;
+  assert.ok(turn > 0.35, `should turn right, heading delta ${turn.toFixed(2)}`);
+  assert.ok(turn < 3.5, `turn should be controlled, delta ${turn.toFixed(2)}`);
+  assert.ok(speedKmh(car) > 20, `should keep moving, ${speedKmh(car).toFixed(1)} km/h`);
+  assert.ok(Math.abs(car.slip) < 0.5, `slip should stay moderate, ${car.slip.toFixed(2)}`);
+  console.log(`cornering: heading +${turn.toFixed(2)} rad, ${speedKmh(car).toFixed(0)} km/h, slip ${car.slip.toFixed(2)}`);
+}
+
+// 4. Handbrake should produce a real slide.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 6, { ...noInput, throttle: 1 });
+  let maxSlip = 0;
+  for (let i = 0; i < 90; i++) {
+    simulateCar(car, { ...noInput, throttle: 0.2, steer: 1, handbrake: true }, gravel, dt);
+    maxSlip = Math.max(maxSlip, Math.abs(car.slip));
+  }
+  finite(car);
+  assert.ok(maxSlip > 0.25, `handbrake should slide, max slip ${maxSlip.toFixed(2)}`);
+  console.log(`handbrake: max slip ${maxSlip.toFixed(2)} rad (${((maxSlip * 180) / Math.PI).toFixed(0)} deg)`);
+}
+
+// 5. Tarmac grip should beat gravel grip over the same corner.
+{
+  const onGravel = createCar(0, 0, 0);
+  const onTarmac = createCar(0, 0, 0);
+  run(onGravel, 4, { ...noInput, throttle: 1 }, gravel);
+  run(onTarmac, 4, { ...noInput, throttle: 1 }, tarmac);
+  const g0 = speedKmh(onGravel);
+  const t0 = speedKmh(onTarmac);
+  run(onGravel, 2, { ...noInput, throttle: 0.25, steer: 0.55 }, gravel);
+  run(onTarmac, 2, { ...noInput, throttle: 0.25, steer: 0.55 }, tarmac);
+  assert.ok(t0 > g0, `tarmac should accelerate better (${t0.toFixed(0)} vs ${g0.toFixed(0)})`);
+  assert.ok(speedKmh(onTarmac) > speedKmh(onGravel), 'tarmac should carry more speed through the bend');
+  console.log(
+    `surface: gravel ${g0.toFixed(0)}->${speedKmh(onGravel).toFixed(0)} km/h, tarmac ${t0.toFixed(0)}->${speedKmh(onTarmac).toFixed(0)} km/h`,
+  );
+}
+
+// 6. Reverse from a standstill.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 2.5, { ...noInput, brake: 1 });
+  finite(car);
+  assert.ok(car.x < -1.5, `should reverse, x=${car.x.toFixed(2)}`);
+  assert.ok(speedKmh(car) < 30, `reverse should be slow, ${speedKmh(car).toFixed(1)}`);
+  console.log(`reverse: x=${car.x.toFixed(2)} m, ${speedKmh(car).toFixed(1)} km/h`);
+}
+
+// 6b. Braking into a roll-back must not lock the throttle: gas has to win.
+{
+  const car = createCar(0, 0, 0);
+  car.vx = 15;
+  run(car, 3.5, { ...noInput, brake: 1 });
+  assert.ok(car.vx < -0.8, `should be rolling backwards, u=${car.vx.toFixed(2)}`);
+  const backSpeed = speedKmh(car);
+  run(car, 2.5, { ...noInput, throttle: 1 });
+  finite(car);
+  assert.ok(car.vx > 2, `throttle should drive forward again, u=${car.vx.toFixed(2)}`);
+  console.log(
+    `roll-back recovery: ${backSpeed.toFixed(0)} km/h reverse -> ${speedKmh(car).toFixed(0)} km/h forward`,
+  );
+}
+
+// 6c. Steering must stay responsive while reversing.
+{
+  const car = createCar(0, 0, 0);
+  const heading0 = car.heading;
+  run(car, 1.6, { ...noInput, brake: 1, steer: 1 });
+  finite(car);
+  const turn = Math.abs(car.heading - heading0);
+  assert.ok(turn > 0.2, `should rotate while reversing, heading delta ${turn.toFixed(2)}`);
+  assert.ok(turn < 1.5, `reverse turn should stay controlled, heading delta ${turn.toFixed(2)}`);
+  console.log(`reverse steering: heading ${turn.toFixed(2)} rad, u=${car.vx.toFixed(1)} m/s`);
+}
+
+// 6d. At the limit the car should stay planted, not wash out sideways.
+{
+  const car = createCar(0, 0, 0);
+  car.vx = 22;
+  let maxSlip = 0;
+  let maxLateralG = 0;
+  for (let i = 0; i < 120 * 4; i++) {
+    const throttle = Math.max(0, Math.min(1, (22 - car.vx) * 0.5 + 0.45));
+    simulateCar(car, { ...noInput, throttle, steer: 1 }, gravel, dt);
+    maxSlip = Math.max(maxSlip, Math.abs(car.slip));
+    const speed = Math.hypot(car.vx, car.vy);
+    if (Math.abs(car.yawRate) > 0.01) maxLateralG = Math.max(maxLateralG, (speed * Math.abs(car.yawRate)) / 9.81);
+  }
+  finite(car);
+  assert.ok(maxSlip < 0.15, `slip should stay small in a normal corner, ${maxSlip.toFixed(2)} rad`);
+  assert.ok(maxLateralG > 0.55, `should pull real lateral g, ${maxLateralG.toFixed(2)} g`);
+  console.log(
+    `lateral grip: max slip ${((maxSlip * 180) / Math.PI).toFixed(0)}°, ${maxLateralG.toFixed(2)} g`,
+  );
+}
+
+// 7. Long random input soak: no NaN, no uncontrollable spin.
+{
+  const car = createCar(0, 0, 0);
+  let seed = 12345;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 7200; i++) {
+    const input = {
+      throttle: rnd() < 0.75 ? rnd() : 0,
+      brake: rnd() < 0.12 ? 1 : 0,
+      steer: (rnd() - 0.5) * 2,
+      handbrake: rnd() < 0.05,
+    };
+    simulateCar(car, input, gravel, dt);
+  }
+  finite(car);
+  assert.ok(speedKmh(car) < 220, `speed should stay bounded, ${speedKmh(car).toFixed(1)}`);
+  console.log(`soak: survived 2 min, final ${speedKmh(car).toFixed(0)} km/h`);
+}
+
+console.log('physics tests passed');

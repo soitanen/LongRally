@@ -1,0 +1,846 @@
+import './style.css';
+import { GameAudio } from './audio';
+import { createCamera, setViewportHeight, snapCamera, updateCamera } from './camera';
+import { Hud } from './hud';
+import { Input } from './input';
+import { clamp, lerp, wrapAngle } from './math';
+import { createCar, gearAndRpm, resetCar, simulateCar, speedOf, type CarInput } from './physics';
+import { Renderer } from './render';
+import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
+import {
+  generateCustomTrack,
+  generateTrack,
+  indexAtS,
+  queryTrack,
+  surfaceAt,
+  surfaceParams,
+  treesInRect,
+  type SurfaceInfo,
+  type Track,
+  type TrackQuery,
+  type Tree,
+} from './track';
+import {
+  deleteCustomTrack,
+  listCustomTracks,
+  loadCustomTrack,
+  parseTrackFile,
+  saveCustomTrack,
+  type CustomTrack,
+  type CustomTrackMeta,
+} from './custom';
+import { buildCustomRaw } from './track';
+
+type Phase = 'loading' | 'menu' | 'countdown' | 'running' | 'paused' | 'finished';
+
+const canvas = document.getElementById('world') as HTMLCanvasElement;
+const renderer = new Renderer(canvas);
+const hud = new Hud();
+const input = new Input();
+const audio = new GameAudio();
+
+let phase: Phase = 'loading';
+let track: Track | null = null;
+let best: BestRecord | null = null;
+
+const car = createCar(0, 0, 0);
+const camera = createCamera(0, 0, 10);
+setViewportHeight(camera, window.innerHeight);
+window.addEventListener('resize', () => setViewportHeight(camera, window.innerHeight));
+
+let query: TrackQuery | null = null;
+let surface: SurfaceInfo = { surface: 'gravel', onRoad: true, offset: 0 };
+let queryHint = -1;
+let controls: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+
+let elapsed = 0;
+let penalties = 0;
+let splits: number[] = [];
+let nextCp = 0;
+let started = false;
+let countdown = 0;
+let countdownLabel = 4;
+let goTimer = 0;
+let ghostIndex = 0;
+let ghostPose: { x: number; y: number; heading: number } | null = null;
+let recording: GhostFrame[] = [];
+let recordTimer = 0;
+let clock = 0;
+let treeBuffer: Tree[] = [];
+let thudCooldown = 0;
+
+hud.setHudVisible(false);
+
+const params = new URLSearchParams(location.search);
+const initialSeed = parseSeed(params.get('seed')) ?? randomSeed();
+const initialTrackId = params.get('track');
+let customMetas: CustomTrackMeta[] = [];
+const bundledTrackIds = new Set<string>();
+
+boot();
+
+async function boot(): Promise<void> {
+  hud.showLoading('Подготовка спецучастка…');
+  await refreshCustomMetas();
+  if (initialTrackId) {
+    if (await loadCustomStage(initialTrackId, true)) return;
+  }
+  window.setTimeout(() => loadStage(initialSeed, true), 60);
+}
+
+async function refreshCustomMetas(): Promise<void> {
+  try {
+    customMetas = await listCustomTracks();
+  } catch (error) {
+    console.warn('[LongRally] custom track list unavailable', error);
+    customMetas = [];
+  }
+  const bundled = await loadBundledTracks();
+  // Merge bundled tracks (from tracks/ folder next to the game) so a shared
+  // folder works out of the box. Bundled ones are read-only in the menu.
+  bundledRecords = new Map(bundled.map((b) => [b.record.id, b.record]));
+  bundledTrackIds.clear();
+  for (const b of bundled) bundledTrackIds.add(b.meta.id);
+  const seen = new Set(customMetas.map((m) => m.id));
+  for (const b of bundled) {
+    if (seen.has(b.meta.id)) continue;
+    customMetas.push(b.meta);
+  }
+}
+
+interface BundledTrack { meta: CustomTrackMeta; record: CustomTrack; }
+
+async function loadBundledTracks(): Promise<BundledTrack[]> {
+  // manifest.json is optional; we also try a few common names as convenience.
+  // On file:// origin (opened without a server) fetch() to local files is blocked by CORS,
+  // so bundled tracks only load when the game is served via http (start.bat / dev server).
+  if (location.protocol === 'file:') return [];
+  const base = new URL('./tracks/', location.href);
+  const names = new Set<string>(['my-track.longrally-track.json', 'track.longrally-track.json']);
+  try {
+    const r = await fetch(new URL('manifest.json', base), { cache: 'no-store' });
+    if (r.ok) {
+      const data = await r.json();
+      const arr = Array.isArray(data) ? data : Array.isArray((data as any)?.tracks) ? (data as any).tracks : [];
+      for (const item of arr) {
+        if (typeof item === 'string') names.add(item);
+        else if (item && typeof item === 'object' && typeof (item as any).file === 'string') names.add((item as any).file);
+      }
+    }
+  } catch { /* no manifest - that's fine */ }
+
+  // Also look for any *.longrally-track.json already present by probing known name patterns is not possible
+  // without a directory listing; manifest lists the files. Also try to discover via a simple index.txt.
+  try {
+    const r = await fetch(new URL('index.txt', base), { cache: 'no-store' });
+    if (r.ok) {
+      const txt = await r.text();
+      for (const line of txt.split(/\r?\n/)) { const n=line.trim(); if (n && !n.startsWith('#')) names.add(n); }
+    }
+  } catch { /* ignore */ }
+
+  const out: BundledTrack[] = [];
+  for (const name of names) {
+    try {
+      const r = await fetch(new URL(name, base), { cache: 'no-store' });
+      if (!r.ok) continue;
+      const text = await r.text();
+      const parsed = parseTrackFile(text);
+      const raw = buildCustomRaw({ points: parsed.points, scale: parsed.scale, halfWidth: parsed.halfWidth });
+      if (!raw) continue;
+      const gravel = raw.samples.filter((s) => s.surface === 'gravel').length;
+      const id = parsed.id ?? ('b-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24));
+      const record: CustomTrack = {
+        id,
+        seed: parsed.seed,
+        name: parsed.name,
+        length: raw.length,
+        pointCount: parsed.points.length,
+        gravelPct: Math.round((gravel / raw.samples.length) * 100),
+        updatedAt: 0,
+        points: parsed.points,
+        scale: parsed.scale,
+        halfWidth: parsed.halfWidth,
+        geo: parsed.geo ?? null,
+        image: parsed.image,
+      };
+      out.push({ meta: { id: record.id, seed: record.seed, name: record.name, length: record.length, pointCount: record.pointCount, gravelPct: record.gravelPct, updatedAt: 0 }, record });
+    } catch (err) {
+      console.warn('[LongRally] bundled track skipped', name, err);
+    }
+  }
+  return out;
+}
+
+let bundledRecords = new Map<string, CustomTrack>();
+
+/** Records and ghosts are keyed by the string id for hand-made stages. */
+function recordKey(track: Track): string | number {
+  return track.customId ?? track.seed;
+}
+
+function loadStage(seed: number, returnToMenu: boolean): void {
+  const generated = generateTrack(seed);
+  applyTrack(generated, returnToMenu);
+  console.info(
+    `[LongRally] ${generated.name} · ${(generated.length / 1000).toFixed(2)} км · ${generated.notes.length} notes · seed ${generated.seed}`,
+  );
+}
+
+async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boolean> {
+  phase = 'loading';
+  hud.showLoading('Загрузка вашей трассы…');
+  hud.setHudVisible(false);
+  try {
+    const record = bundledRecords.get(id) ?? await loadCustomTrack(id);
+    if (!record) return false;
+    const generated = generateCustomTrack(
+      { points: record.points, scale: record.scale, halfWidth: record.halfWidth },
+      { name: record.name, seed: record.seed, customId: record.id },
+    );
+    applyTrack(generated, returnToMenu);
+    console.info(
+      `[LongRally] ${generated.name} (своя) · ${(generated.length / 1000).toFixed(2)} км · ${generated.notes.length} notes · id ${id}`,
+    );
+    return true;
+  } catch (error) {
+    console.warn('[LongRally] custom track failed to load', error);
+    return false;
+  }
+}
+
+function applyTrack(generated: Track, returnToMenu: boolean): void {
+  track = generated;
+  best = loadBest(recordKey(generated));
+  renderer.setTrack(generated);
+  hud.setStage(generated);
+  hud.setHudVisible(false);
+  resetRun();
+  phase = 'menu';
+  syncUrl(generated);
+  if (returnToMenu) showMenuNow();
+  hud.setHudVisible(false);
+}
+
+function showMenuNow(): void {
+  if (!track) return;
+  phase = 'menu';
+  hud.showMenu(track, best, {
+    customTracks: customMetas,
+    customSelectedId: track.customId ?? null,
+  });
+  hud.setHudVisible(false);
+}
+
+function resetRun(): void {
+  if (!track) return;
+  const spawnIndex = indexAtS(track, Math.max(2, track.startS - 6));
+  const sample = track.samples[spawnIndex];
+  resetCar(car, sample.x, sample.y, Math.atan2(sample.dirY, sample.dirX));
+  query = queryTrack(track, car.x, car.y, spawnIndex);
+  queryHint = query.index;
+  surface = surfaceAt(track, query);
+  elapsed = 0;
+  penalties = 0;
+  splits = [];
+  nextCp = 0;
+  started = false;
+  ghostIndex = 0;
+  ghostPose = null;
+  recording = [];
+  recordTimer = 0;
+  goTimer = 0;
+  countdown = 0;
+  controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  snapCamera(camera, car.x, car.y, car.heading);
+  camera.zoom = camera.baseZoom;
+  renderer.resetEffects();
+  hud.resetRun();
+  hud.clearSplitInfo();
+}
+
+function startCountdown(): void {
+  if (!track) return;
+  audio.ensure();
+  resetRun();
+  phase = 'countdown';
+  countdown = 3;
+  countdownLabel = 4;
+  hud.setHudVisible(true);
+  hud.showCountdown('СТАРТ!', true);
+  audio.countdownTick(false);
+  input.endFrame();
+}
+
+function startRunning(): void {
+  phase = 'running';
+  elapsed = 0;
+  started = false;
+  goTimer = 0.85;
+  recording = [];
+  recordTimer = 0.12;
+  hud.showCountdown('СТАРТ!', true);
+  audio.countdownTick(true);
+  hud.clearSplitInfo();
+}
+
+/** The clock starts when the car crosses the start line, not on "go". */
+function crossStartLine(): void {
+  if (!track) return;
+  started = true;
+  elapsed = 0;
+  splits = [];
+  nextCp = 0;
+  recording = [{ t: 0, x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3) }];
+  recordTimer = 0.12;
+  ghostIndex = 0;
+  hud.clearSplitInfo();
+}
+
+function finishRun(): void {
+  if (!track) return;
+  recording.push({ t: round(elapsed, 2), x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3) });
+  const previousBest = best;
+  const newBest = !best || elapsed < best.time;
+  const record: BestRecord = {
+    time: round(elapsed, 2),
+    splits: splits.slice(),
+    ghost: recording.slice(-20000),
+  };
+  if (newBest) {
+    saveBest(recordKey(track), record);
+    best = record;
+  }
+
+  phase = 'finished';
+  car.vx = 0;
+  car.vy = 0;
+  car.yawRate = 0;
+  controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  hud.setHudVisible(true);
+  hud.showResults({
+    track,
+    time: elapsed,
+    splits,
+    compare: previousBest,
+    isBest: newBest,
+    penalties,
+  });
+  audio.finish();
+}
+
+function pause(): void {
+  if (phase !== 'running') return;
+  phase = 'paused';
+  hud.showPause(elapsed);
+  controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+}
+
+function resume(): void {
+  if (phase !== 'paused') return;
+  phase = 'running';
+  hud.hideOverlay();
+}
+
+function recoverToTrack(auto: boolean): void {
+  if (!track) return;
+  const localQuery = queryTrack(track, car.x, car.y, queryHint);
+  const sample = localQuery.sample;
+  resetCar(car, sample.x, sample.y, Math.atan2(sample.dirY, sample.dirX));
+  query = queryTrack(track, car.x, car.y, localQuery.index);
+  queryHint = localQuery.index;
+  surface = surfaceAt(track, query);
+  renderer.resetEffects();
+  hud.clearSplitInfo();
+  if (!started) {
+    // Before the start line the clock has not begun, so there is nothing to penalise.
+    hud.showToast('Возврат на трассу');
+    return;
+  }
+  elapsed += 5;
+  penalties += 5;
+  hud.showToast(auto ? 'Вылет с трассы и возврат: +5 с' : 'Возврат на трассу: +5 с', 'warn');
+  audio.penalty();
+}
+
+function newStage(): void {
+  const seed = randomSeed();
+  phase = 'loading';
+  hud.setHudVisible(false);
+  hud.showLoading('Генерация нового спецучастка…');
+  renderer.resetEffects();
+  window.setTimeout(() => loadStage(seed, true), 60);
+}
+
+function update(dt: number): void {
+  clock += dt;
+  thudCooldown = Math.max(0, thudCooldown - dt);
+
+  if (!track) return;
+
+  if (phase === 'menu') {
+    return;
+  }
+
+  if (phase === 'countdown') {
+    countdown -= dt;
+    if (countdown > 0) {
+      const label = Math.ceil(countdown);
+      if (label !== countdownLabel) {
+        countdownLabel = label;
+        hud.showCountdown('3', false);
+        audio.countdownTick(false);
+      }
+    } else {
+      startRunning();
+    }
+    const gear = gearAndRpm(car).gear;
+    hud.update(hudInfo(gear));
+    audio.update(audioParams(true));
+    return;
+  }
+
+  if (phase === 'running' || phase === 'paused') {
+    if (phase === 'running') {
+      controls = input.readControls();
+      const grip = surfaceParams(surface.surface);
+      simulateCar(car, controls, grip, dt);
+      collideTrees();
+
+      if (goTimer > 0) {
+        goTimer -= dt;
+        if (goTimer <= 0) hud.hideOverlay();
+      }
+
+      query = queryTrack(track, car.x, car.y, queryHint);
+      queryHint = query.index;
+      surface = surfaceAt(track, query);
+
+      if (!started && query.s >= track.startS) crossStartLine();
+      if (started) elapsed += dt;
+
+      const b = track.bbox;
+      const outside =
+        car.x < b.x0 + 10 || car.x > b.x1 - 10 || car.y < b.y0 + 10 || car.y > b.y1 - 10;
+      if (outside || (query.distance > 120 && speedOf(car) > 2)) {
+        recoverToTrack(true);
+      }
+
+      if (started) {
+        checkCheckpoints();
+        if (query.s >= track.finishS) {
+          finishRun();
+        } else {
+          updateGhost();
+          recordGhost(dt);
+        }
+      }
+
+      updateCamera(camera, car, speedOf(car), dt);
+      audio.update(audioParams(false));
+      const gear = gearAndRpm(car).gear;
+      hud.update(hudInfo(gear));
+    } else {
+      audio.update(audioParams(true));
+    }
+    return;
+  }
+
+  if (phase === 'finished') {
+    audio.update(audioParams(true));
+    return;
+  }
+}
+
+function checkCheckpoints(): void {
+  if (!track) return;
+  if (nextCp >= track.checkpoints.length) return;
+  if (query && query.s >= track.checkpoints[nextCp]) {
+    splits.push(round(elapsed, 2));
+    const bestSplit = best?.splits[nextCp];
+    hud.showSplitInfo(`КП${nextCp + 1}`, elapsed, bestSplit !== undefined ? elapsed - bestSplit : null);
+    audio.checkpoint();
+    if (bestSplit !== undefined && elapsed <= bestSplit) audio.splitGain();
+    else if (bestSplit !== undefined) audio.splitLoss();
+    nextCp++;
+  }
+}
+
+function updateGhost(): void {
+  if (!best || best.ghost.length < 2) {
+    ghostPose = null;
+    return;
+  }
+  const frames = best.ghost;
+  while (ghostIndex < frames.length - 2 && frames[ghostIndex + 1].t <= elapsed) ghostIndex++;
+  const a = frames[ghostIndex];
+  const b = frames[Math.min(ghostIndex + 1, frames.length - 1)];
+  const span = b.t - a.t;
+  const f = span > 0.001 ? clamp((elapsed - a.t) / span, 0, 1) : 0;
+  if (elapsed > frames[frames.length - 1].t + 1.5) {
+    ghostPose = null;
+    return;
+  }
+  ghostPose = {
+    x: lerp(a.x, b.x, f),
+    y: lerp(a.y, b.y, f),
+    heading: a.h + wrapAngle(b.h - a.h) * f,
+  };
+}
+
+function recordGhost(dt: number): void {
+  recordTimer -= dt;
+  if (recordTimer > 0) return;
+  recordTimer += 0.11;
+  const last = recording[recording.length - 1];
+  if (last && Math.hypot(car.x - last.x, car.y - last.y) < 0.2) return;
+  recording.push({
+    t: round(elapsed, 2),
+    x: round(car.x, 2),
+    y: round(car.y, 2),
+    h: round(car.heading, 3),
+  });
+}
+
+function collideTrees(): void {
+  if (!track) return;
+  treesInRect(track, car.x - 9, car.y - 9, car.x + 9, car.y + 9, treeBuffer);
+  for (const tree of treeBuffer) {
+    const dx = car.x - tree.x;
+    const dy = car.y - tree.y;
+    const hitRadius = Math.max(0.5, tree.r * 0.32) + 1.0;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > hitRadius * hitRadius || d2 < 1e-4) continue;
+    const d = Math.sqrt(d2);
+    const nx = dx / d;
+    const ny = dy / d;
+    car.x = tree.x + nx * hitRadius;
+    car.y = tree.y + ny * hitRadius;
+    const vn = car.vx * nx + car.vy * ny;
+    if (vn < 0) {
+      car.vx -= 1.35 * vn * nx;
+      car.vy -= 1.35 * vn * ny;
+    }
+    car.vx *= 0.58;
+    car.vy *= 0.58;
+    car.yawRate *= 0.72;
+    if (speedOf(car) > 4 && thudCooldown <= 0) {
+      thudCooldown = 0.5;
+      audio.beep(90, 0.12, 0.1, 'square');
+      hud.showToast('Удар!', 'warn');
+    }
+  }
+}
+
+function hudInfo(gear: number) {
+  if (!track || !query) {
+    return {
+      car,
+      s: 0,
+      time: elapsed,
+      surfaceLabel: '—',
+      grip: 1,
+      offRoad: false,
+      gear,
+      cpDone: nextCp,
+      cpTotal: track?.checkpoints.length ?? 0,
+      notes: track?.notes ?? [],
+      finishS: track?.finishS ?? 0,
+      cameraZoom: camera.zoom,
+      viewHeading: camera.viewHeading,
+    };
+  }
+  const params = surfaceParams(surface.surface);
+  return {
+    car,
+    s: query.s,
+    time: elapsed,
+    surfaceLabel: params.label,
+    grip: params.grip,
+    offRoad: !surface.onRoad,
+    gear,
+    cpDone: nextCp,
+    cpTotal: track.checkpoints.length,
+    notes: track.notes,
+    finishS: track.finishS,
+    cameraZoom: camera.zoom,
+    viewHeading: camera.viewHeading,
+  };
+}
+
+function audioParams(paused: boolean) {
+  const grip = surfaceParams(surface.surface);
+  return {
+    speed: speedOf(car),
+    throttle: controls.throttle,
+    brake: controls.brake,
+    roughness: grip.roughness,
+    slip: car.slide,
+    rpm: car.rpm,
+    paused,
+  };
+}
+
+function handleKeys(): void {
+  if (input.wasPressed('KeyM')) {
+    const muted = audio.toggleMute();
+    hud.showToast(muted ? 'Звук выключен' : 'Звук включён');
+  }
+
+  if (phase === 'menu') {
+    const focused = document.activeElement as HTMLElement | null;
+    const onTrackControl = Boolean(focused?.closest('.custom-tracks'));
+    if (!onTrackControl && (input.wasPressed('Enter') || input.wasPressed('NumpadEnter'))) startCountdown();
+    else if (input.wasPressed('KeyN')) newStage();
+    return;
+  }
+
+  if (phase === 'running') {
+    if (input.wasPressed('Escape')) pause();
+    else if (input.wasPressed('KeyR')) startCountdown();
+    else if (input.wasPressed('KeyC')) recoverToTrack(false);
+    return;
+  }
+
+  if (phase === 'paused') {
+    if (input.wasPressed('Escape') || input.wasPressed('Enter')) resume();
+    else if (input.wasPressed('KeyR')) startCountdown();
+    return;
+  }
+
+  if (phase === 'finished') {
+    if (input.wasPressed('KeyR')) startCountdown();
+    else if (input.wasPressed('KeyN')) newStage();
+    else if (input.wasPressed('Enter') || input.wasPressed('Escape')) {
+      if (!track) return;
+      showMenuNow();
+    }
+  }
+}
+
+function render(): void {
+  renderer.draw({
+    car,
+    camera,
+    centerIndex: query?.index ?? 0,
+    surface: surface.surface,
+    onRoad: surface.onRoad,
+    throttle: controls.throttle,
+    brake: controls.brake,
+    handbrake: controls.handbrake,
+    ghost: phase === 'running' || phase === 'paused' ? ghostPose : null,
+    time: clock,
+  });
+}
+
+let lastFrame = performance.now();
+let accumulator = 0;
+
+function frame(now: number): void {
+  const rawDt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  const dt = Math.min(0.05, Math.max(0, rawDt));
+  accumulator += dt;
+
+  // Fixed-ish simulation steps keep physics stable after tab switches.
+  let steps = 0;
+  while (accumulator >= 1 / 120 && steps < 6) {
+    handleKeys();
+    update(1 / 120);
+    accumulator -= 1 / 120;
+    steps++;
+    if (steps === 1) input.endFrame();
+  }
+  if (steps === 0) {
+    handleKeys();
+    input.endFrame();
+  }
+
+  if (phase === 'running' && track && query) {
+    renderer.update(dt, car, query, surface.surface, surface.onRoad);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+
+window.addEventListener('pointerdown', (event) => {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('.custom-tracks')) return;
+  audio.ensure();
+  if (phase === 'menu') {
+    startCountdown();
+  } else if (phase === 'paused') {
+    resume();
+  }
+});
+
+hud.overlay.addEventListener('picktrack', (event) => {
+  const id = (event as CustomEvent<string>).detail;
+  if (!id || track?.customId === id) return;
+  void (async () => {
+    if (!(await loadCustomStage(id, true))) showMenuNow();
+  })();
+});
+
+hud.overlay.addEventListener('deletetrack', (event) => {
+  const id = (event as CustomEvent<string>).detail;
+  if (id) void removeCustomTrack(id);
+});
+
+hud.overlay.addEventListener('importtrackfile', (event) => {
+  const file = (event as CustomEvent<File>).detail;
+  if (file) void importTrackFile(file);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && phase === 'running') pause();
+});
+
+function parseSeed(value: string | null): number | null {
+  if (!value) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.floor(n) % 2147483647;
+}
+
+function randomSeed(): number {
+  return 1 + Math.floor(Math.random() * 2_000_000_000);
+}
+
+function syncUrl(stage: Track): void {
+  const url = new URL(location.href);
+  if (stage.customId) {
+    url.searchParams.delete('seed');
+    url.searchParams.set('track', stage.customId);
+  } else {
+    url.searchParams.delete('track');
+    url.searchParams.set('seed', String(stage.seed));
+  }
+  history.replaceState(null, '', url);
+}
+
+async function removeCustomTrack(id: string): Promise<void> {
+  const meta = customMetas.find((entry) => entry.id === id);
+  if (!meta) return;
+  const isBundled = bundledTrackIds.has(id);
+  const ok = window.confirm(
+    isBundled
+      ? `Убрать «${meta.name}» из списка? (Файл в папке tracks/ останется.)`
+      : `Удалить «${meta.name}»? Это действие нельзя отменить.`,
+  );
+  if (!ok) return;
+  clearBest(id);
+  if (isBundled) {
+    bundledTrackIds.delete(id);
+    bundledRecords.delete(id);
+    customMetas = customMetas.filter((m) => m.id !== id);
+  } else {
+    try {
+      await deleteCustomTrack(id);
+    } catch (error) {
+      console.warn('[LongRally] custom track delete failed', error);
+      return;
+    }
+    await refreshCustomMetas();
+  }
+  if (track?.customId === id) {
+    loadStage(randomSeed(), true);
+  } else {
+    showMenuNow();
+  }
+}
+
+async function importTrackFile(file: File): Promise<void> {
+  try {
+    const text = await file.text();
+    const parsed = parseTrackFile(text);
+    const name = parsed.name || file.name.replace(/\.longrally-track\.json$|\.json$/i, '') || 'Импортированная трасса';
+    const seed = parsed.seed;
+    const raw = buildCustomRaw({ points: parsed.points, scale: parsed.scale, halfWidth: parsed.halfWidth });
+    if (!raw) throw new Error('Трасса в файле не содержит линии.');
+    const gravel = raw.samples.filter((s) => s.surface === 'gravel').length;
+    const record: CustomTrack = {
+      id: parsed.id ?? ('c' + seed.toString(36) + '-' + Date.now().toString(36).slice(-4)),
+      seed,
+      name,
+      length: raw.length,
+      pointCount: parsed.points.length,
+      gravelPct: Math.round((gravel / raw.samples.length) * 100),
+      updatedAt: Date.now(),
+      points: parsed.points.map((p) => ({ ...p })),
+      scale: parsed.scale,
+      halfWidth: parsed.halfWidth,
+      geo: parsed.geo ? { ...parsed.geo } : null,
+      image: parsed.image,
+    };
+    await saveCustomTrack(record);
+    await refreshCustomMetas();
+    await loadCustomStage(record.id, true);
+  } catch (error) {
+    console.warn('[LongRally] import failed', error);
+    window.alert(error instanceof Error ? error.message : 'Не удалось импортировать трассу.');
+  }
+}
+
+function round(value: number, digits: number): number {
+  const m = 10 ** digits;
+  return Math.round(value * m) / m;
+}
+
+// Debug hook used while tuning the prototype.
+Object.assign(window, {
+  longRally: {
+    get state() {
+      return {
+        phase,
+        seed: track?.seed,
+        customId: track?.customId ?? null,
+        time: elapsed,
+        speed: speedOf(car),
+        vx: car.vx,
+        u: car.vx * Math.cos(car.heading) + car.vy * Math.sin(car.heading),
+        heading: car.heading,
+        yawRate: car.yawRate,
+        slip: car.slip,
+        gLong: car.gLong,
+        gLat: car.gLat,
+        s: query?.s,
+        bestTime: best?.time ?? null,
+        ghostFrames: best?.ghost.length ?? 0,
+        ghostVisible: ghostPose !== null,
+      };
+    },
+    teleport(s: number) {
+      if (!track) return;
+      const idx = indexAtS(track, s);
+      const sample = track.samples[idx];
+      resetCar(car, sample.x, sample.y, Math.atan2(sample.dirY, sample.dirX));
+      query = queryTrack(track, car.x, car.y, idx);
+      queryHint = idx;
+      surface = surfaceAt(track, query);
+      snapCamera(camera, car.x, car.y);
+      ghostIndex = 0;
+    },
+    /** Advance the simulation without waiting for the next frames (debug/tests). */
+    advance(seconds: number) {
+      const step = 1 / 120;
+      const steps = Math.max(0, Math.min(120 * 180, Math.round(seconds / step)));
+      for (let i = 0; i < steps; i++) {
+        handleKeys();
+        update(step);
+        input.endFrame();
+      }
+    },
+    /** Average main-thread time of one full render pass, in milliseconds. */
+    bench(frames = 40): number {
+      const count = Math.max(1, Math.min(300, Math.round(frames)));
+      render();
+      const t0 = performance.now();
+      for (let i = 0; i < count; i++) render();
+      return (performance.now() - t0) / count;
+    },
+    formatTime,
+  },
+});

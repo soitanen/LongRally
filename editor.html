@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1a2114" />
+    <title>Long Rally — редактор трассы</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="logo">LONG<span>RALLY</span><em>редактор</em></div>
+        <input
+          id="track-name"
+          class="name-input"
+          type="text"
+          maxlength="42"
+          value="Моя трасса"
+          aria-label="Название трассы"
+          spellcheck="false"
+        />
+        <div class="top-actions">
+          <button id="btn-image" class="ghost" type="button">Снимок</button>
+          <button id="btn-import" class="ghost" type="button">Импорт</button>
+          <button id="btn-export" class="ghost" type="button">Экспорт</button>
+          <button id="btn-new" class="ghost" type="button">Новая</button>
+          <button id="btn-save" class="primary" type="button">Сохранить</button>
+          <button id="btn-play" class="accent" type="button">Играть ▶</button>
+          <a class="ghost back" href="./index.html">В игру</a>
+        </div>
+      </header>
+
+      <main id="stage">
+        <canvas id="editor-canvas"></canvas>
+
+        <div class="tool-rail">
+          <button id="tool-trace" class="tool active" type="button" title="Трасса (1)">✎</button>
+          <button id="tool-calibrate" class="tool" type="button" title="Масштаб (2)">⇔</button>
+          <span class="rail-sep"></span>
+          <button id="btn-undo" class="tool" type="button" title="Отменить (Ctrl+Z)">↶</button>
+          <button id="btn-redo" class="tool" type="button" title="Вернуть (Ctrl+Y)">↷</button>
+          <span class="rail-sep"></span>
+          <button id="btn-fit" class="tool" type="button" title="Показать весь снимок (F)">⤢</button>
+        </div>
+
+        <div id="geo-attrib" class="geo-attrib hidden">© Esri, Maxar, Earthstar Geographics</div>
+
+        <div class="canvas-foot">
+          <div id="canvas-hint" class="hint">Загрузите спутниковый снимок и обведите дорогу</div>
+          <div id="ruler" class="ruler">
+            <span id="ruler-bar"></span>
+            <span id="ruler-label">100 м</span>
+          </div>
+        </div>
+
+        <aside class="side">
+          <section class="panel geo-panel">
+            <h3>Спутник по координатам</h3>
+            <div class="geo-coords">
+              <label>
+                <span>Широта</span>
+                <input id="geo-lat" type="number" step="0.0001" min="-85" max="85" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Долгота</span>
+                <input id="geo-lon" type="number" step="0.0001" min="-180" max="180" inputmode="decimal" />
+              </label>
+            </div>
+            <div class="geo-actions">
+              <button id="btn-geo" class="primary" type="button">Показать спутник</button>
+              <button id="btn-geo-hide" class="ghost" type="button" title="Скрыть спутник">✕</button>
+            </div>
+            <div id="geo-info" class="geo-info">Esri World Imagery · масштаб посчитается сам</div>
+          </section>
+
+          <section class="panel">
+            <h3>Трасса</h3>
+            <div class="row">
+              <span class="row-label">Покрытие точки</span>
+              <div class="seg" id="surface-seg">
+                <button type="button" data-surface="gravel" class="active">Гравий</button>
+                <button type="button" data-surface="tarmac">Асфальт</button>
+              </div>
+            </div>
+            <label class="row range-row">
+              <span class="row-label">Ширина</span>
+              <input id="width" type="range" min="5" max="12" step="0.2" value="7.6" />
+              <b id="width-val">7.6 м</b>
+            </label>
+            <div class="stats">
+              <div><b id="stat-length">0 м</b><span>длина</span></div>
+              <div><b id="stat-notes">0</b><span>поворотов</span></div>
+              <div><b id="stat-points">0</b><span>точек</span></div>
+              <div><b id="stat-scale">—</b><span>масштаб</span></div>
+            </div>
+            <div id="stat-note" class="notice"></div>
+          </section>
+
+          <section class="panel">
+            <h3>
+              Мои трассы
+              <button id="btn-refresh" class="mini" type="button" title="Обновить список">⟳</button>
+            </h3>
+            <div id="track-list" class="track-list"></div>
+          </section>
+
+          <section class="panel help">
+            <h3>Как это работает</h3>
+            <ol>
+              <li>Откройте спутник по координатам или загрузите свой снимок.</li>
+              <li>Со спутником масштаб считается сам; для снимка задайте его
+                инструментом «⇔».</li>
+              <li>Кликайте вдоль дороги; клик по линии вставит точку.</li>
+              <li>Тяните точки, ПКМ — удалить. Esc — снять выделение.</li>
+              <li>Колесо — зум, средняя кнопка или пробел+ЛКМ — сдвиг.</li>
+            </ol>
+          </section>
+        </aside>
+
+        <div id="empty-state" class="empty-state">
+          <div class="empty-card">
+            <div class="empty-kicker">СПУТНИКОВЫЙ СНИМОК</div>
+            <h2>Соберите реальный спецучасток</h2>
+            <p>
+              Откройте спутник по координатам — масштаб посчитается сам — или загрузите
+              свой снимок дороги. Обведите трассу, игра построит стенограмму, обочины
+              и лес вокруг.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-image-empty" class="accent big" type="button">Загрузить снимок</button>
+              <button id="btn-geo-empty" class="ghost big" type="button">Спутник по координатам</button>
+            </div>
+            <span class="empty-hint">Esri World Imagery · масштаб автоматически</span>
+            <span class="empty-hint">или перетащите PNG / JPG в окно</span>
+          </div>
+        </div>
+      </main>
+
+      <div id="toast" class="toast"></div>
+
+      <div id="modal" class="modal hidden">
+        <div class="modal-card">
+          <h2 id="modal-title">Масштаб</h2>
+          <p id="modal-text"></p>
+          <label id="modal-field" class="modal-field">
+            <span>Расстояние, м</span>
+            <input id="modal-input" type="number" min="1" step="1" />
+          </label>
+          <div class="modal-actions">
+            <button id="modal-cancel" class="ghost" type="button">Отмена</button>
+            <button id="modal-ok" class="primary" type="button">Готово</button>
+          </div>
+        </div>
+      </div>
+
+      <input id="file" type="file" accept="image/*" hidden />
+      <input id="file-track" type="file" accept=".json,.longrally-track.json,application/json" hidden />
+    </div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>

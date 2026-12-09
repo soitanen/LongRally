@@ -1,0 +1,1657 @@
+import './editor.css';
+import { clamp } from '../math';
+import {
+  buildCustomRaw,
+  extractNotes,
+  type CustomTrackPoint,
+  type RawTrack,
+  type SurfaceKind,
+} from '../track';
+import {
+  blobToDataUrl,
+  deleteCustomTrack,
+  downloadTrackFile,
+  listCustomTracks,
+  loadCustomTrack,
+  parseTrackFile,
+  saveCustomTrack,
+  trackFileName,
+  trackToFile,
+  type CustomTrack,
+  type CustomTrackGeo,
+  type CustomTrackMeta,
+} from '../custom';
+import {
+  GEO_ZOOM,
+  SAT_PROVIDER,
+  geoToImage,
+  imageToGeo,
+  latToGlobalPx,
+  lonToGlobalPx,
+  metresPerPixel,
+} from './geo';
+
+type Tool = 'trace' | 'calibrate';
+
+interface Snapshot {
+  points: CustomTrackPoint[];
+  scale: number;
+  halfWidth: number;
+  calibrated: boolean;
+}
+
+function byId<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing element #${id}`);
+  return node as T;
+}
+
+const canvas = byId<HTMLCanvasElement>('editor-canvas');
+const ctx = canvas.getContext('2d');
+if (!ctx) throw new Error('Canvas 2D is not available');
+const sidePanel = document.querySelector('.side') as HTMLElement;
+const emptyState = byId<HTMLDivElement>('empty-state');
+const nameInput = byId<HTMLInputElement>('track-name');
+const widthInput = byId<HTMLInputElement>('width');
+const widthLabel = byId<HTMLElement>('width-val');
+const fileInput = byId<HTMLInputElement>('file');
+const trackFileInput = byId<HTMLInputElement>('file-track');
+const statLength = byId<HTMLElement>('stat-length');
+const statNotes = byId<HTMLElement>('stat-notes');
+const statPoints = byId<HTMLElement>('stat-points');
+const statScale = byId<HTMLElement>('stat-scale');
+const statNote = byId<HTMLElement>('stat-note');
+const hint = byId<HTMLElement>('canvas-hint');
+const ruler = byId<HTMLElement>('ruler');
+const rulerBar = byId<HTMLElement>('ruler-bar');
+const rulerLabel = byId<HTMLElement>('ruler-label');
+const trackList = byId<HTMLElement>('track-list');
+const toastEl = byId<HTMLElement>('toast');
+const modalEl = byId<HTMLElement>('modal');
+const modalTitle = byId<HTMLElement>('modal-title');
+const modalText = byId<HTMLElement>('modal-text');
+const modalField = byId<HTMLElement>('modal-field');
+const modalInput = byId<HTMLInputElement>('modal-input');
+const modalOk = byId<HTMLButtonElement>('modal-ok');
+const modalCancel = byId<HTMLButtonElement>('modal-cancel');
+const geoLat = byId<HTMLInputElement>('geo-lat');
+const geoLon = byId<HTMLInputElement>('geo-lon');
+const geoInfo = byId<HTMLElement>('geo-info');
+const geoAttrib = byId<HTMLElement>('geo-attrib');
+const btnGeoHide = byId<HTMLButtonElement>('btn-geo-hide');
+
+const state = {
+  points: [] as CustomTrackPoint[],
+  scale: 1,
+  halfWidth: 3.8,
+  calibrated: false,
+  id: null as string | null,
+  seed: 0,
+  name: 'Моя трасса',
+  image: null as HTMLImageElement | null,
+  imageBlob: null as Blob | null,
+  imageW: 0,
+  imageH: 0,
+  geo: null as CustomTrackGeo | null,
+  geoFocus: { x: 0, y: 0 },
+  tool: 'trace' as Tool,
+  surface: 'gravel' as SurfaceKind,
+  selected: null as number | null,
+  hoverPoint: -1,
+  hoverSegment: -1,
+  dirty: false,
+};
+
+const cam = { x: 900, y: 560, zoom: 0.6 };
+let preview: RawTrack | null = null;
+let trackMetas: CustomTrackMeta[] = [];
+let viewW = 1;
+let viewH = 1;
+let spaceDown = false;
+let pan: { mx: number; my: number; camX: number; camY: number } | null = null;
+let drag: { index: number; moved: boolean } | null = null;
+let calA: { x: number; y: number } | null = null;
+let calB: { x: number; y: number } | null = null;
+let calCursor: { x: number; y: number } | null = null;
+let undoStack: Snapshot[] = [];
+let redoStack: Snapshot[] = [];
+let modalOpen = false;
+let modalResolve: ((result: { ok: boolean; value: number }) => void) | null = null;
+let toastTimer = 0;
+
+/* ---------- boot ---------- */
+
+resizeCanvas();
+fitView();
+bindUi();
+initGeoInputs();
+void refreshTracks();
+refreshPreview();
+requestAnimationFrame(frame);
+
+function frame(): void {
+  if (canvas.clientWidth !== viewW || canvas.clientHeight !== viewH) resizeCanvas();
+  drawScene();
+  requestAnimationFrame(frame);
+}
+
+function resizeCanvas(): void {
+  viewW = Math.max(1, canvas.clientWidth);
+  viewH = Math.max(1, canvas.clientHeight);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+  ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function fitView(): void {
+  const side = sidePanel?.getBoundingClientRect().width ?? 0;
+  const pad = 52;
+  const visibleW = Math.max(120, viewW - side - pad * 2);
+  const visibleH = Math.max(120, viewH - pad * 2);
+  if (state.points.length >= 2) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const point of state.points) {
+      minX = Math.min(minX, point.x);
+      minY = Math.min(minY, point.y);
+      maxX = Math.max(maxX, point.x);
+      maxY = Math.max(maxY, point.y);
+    }
+    const spanX = Math.max(80, maxX - minX);
+    const spanY = Math.max(80, maxY - minY);
+    cam.zoom = clamp(Math.min(visibleW / spanX, visibleH / spanY), 0.01, 8);
+    cam.x = (minX + maxX) / 2 + side / (2 * cam.zoom);
+    cam.y = (minY + maxY) / 2;
+    syncGeoInputsToView();
+    return;
+  }
+  if (state.image) {
+    const zoom = clamp(Math.min(visibleW / state.imageW, visibleH / state.imageH), 0.01, 4);
+    cam.zoom = zoom;
+    cam.x = state.imageW / 2 + side / (2 * zoom);
+    cam.y = state.imageH / 2;
+  } else if (state.geo) {
+    cam.zoom = 0.7;
+    const focus = state.points.length ? state.points[0] : state.geoFocus;
+    cam.x = focus.x + side / (2 * cam.zoom);
+    cam.y = focus.y;
+    syncGeoInputsToView();
+  } else {
+    cam.zoom = 0.6;
+    cam.x = viewW / (2 * cam.zoom);
+    cam.y = viewH / (2 * cam.zoom);
+  }
+}
+
+/* ---------- preview / stats ---------- */
+
+function refreshPreview(): void {
+  preview = buildCustomRaw({
+    points: state.points,
+    scale: state.scale,
+    halfWidth: state.halfWidth,
+  });
+  updateStats();
+  updateHint();
+  updateEmptyState();
+}
+
+function updateStats(): void {
+  const length = preview?.length ?? 0;
+  statLength.textContent = length >= 1000 ? `${(length / 1000).toFixed(2)} км` : `${Math.round(length)} м`;
+  statNotes.textContent = String(preview ? extractNotes(preview.samples).length : 0);
+  statPoints.textContent = String(state.points.length);
+  statScale.textContent = state.calibrated ? `${state.scale.toFixed(2)} м/пикс` : '—';
+
+  const warning = trackWarning();
+  statNote.textContent = warning;
+  statNote.className = warning ? 'notice warn' : 'notice';
+  updateGeoUi();
+}
+
+function trackWarning(): string {
+  if (!state.image && !state.geo && state.points.length === 0) {
+    return 'Откройте спутник по координатам или загрузите снимок.';
+  }
+  if (state.points.length === 0) return 'Кликайте вдоль дороги, чтобы обвести трассу.';
+  if (state.points.length < 2) return 'Нужна хотя бы ещё одна точка.';
+  if (!state.calibrated) return 'Задайте масштаб снимка — без него длина условная.';
+  if (!preview) return 'Трасса не строится: проверьте масштаб и точки.';
+  if (preview.length < 200) return 'Слишком короткая трасса: нужно минимум 200 м.';
+  if (preview.length > 15000) return 'Очень длинная трасса — проверьте масштаб.';
+  if (selfIntersects(preview.samples)) return 'Трасса пересекает сама себя — возможны сбои навигации.';
+  return '';
+}
+
+function selfIntersects(samples: RawTrack['samples']): boolean {
+  const cell = 45;
+  const grid = new Map<string, number[]>();
+  for (let i = 0; i < samples.length; i += 5) {
+    const key = `${Math.floor(samples[i].x / cell)},${Math.floor(samples[i].y / cell)}`;
+    const arr = grid.get(key);
+    if (arr) arr.push(i);
+    else grid.set(key, [i]);
+  }
+  for (let i = 0; i < samples.length; i += 5) {
+    const a = samples[i];
+    const cx = Math.floor(a.x / cell);
+    const cy = Math.floor(a.y / cell);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        for (const j of grid.get(`${cx + ox},${cy + oy}`) ?? []) {
+          if (j <= i + 80) continue;
+          const b = samples[j];
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 20) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function updateHint(): void {
+  hint.classList.remove('warn');
+  if (state.tool === 'calibrate') {
+    if (state.geo) {
+      hint.textContent = 'Масштаб спутника уже известен по координатам';
+      return;
+    }
+    hint.textContent = calA
+      ? 'Кликните вторую точку с известным расстоянием'
+      : 'Кликните две точки, расстояние между которыми вам известно';
+    return;
+  }
+  if (!state.image && !state.geo) {
+    hint.textContent = 'Откройте спутник по координатам или загрузите снимок';
+    hint.classList.add('warn');
+    return;
+  }
+  if (state.points.length === 0) {
+    hint.textContent = 'Кликайте вдоль дороги, чтобы построить спецучасток';
+    return;
+  }
+  if (!state.calibrated) {
+    hint.textContent = 'Не забудьте задать масштаб: инструмент «Масштаб»';
+    hint.classList.add('warn');
+    return;
+  }
+  hint.textContent =
+    'Клик — добавить точку · клик по линии — вставить · тяните точки · ПКМ — удалить';
+}
+
+function updateEmptyState(): void {
+  emptyState.classList.toggle(
+    'hidden',
+    Boolean(state.image) || Boolean(state.geo) || state.points.length > 0,
+  );
+}
+
+/* ---------- coordinates ---------- */
+
+function screenX(x: number): number {
+  return (x - cam.x) * cam.zoom + viewW / 2;
+}
+
+function screenY(y: number): number {
+  return (y - cam.y) * cam.zoom + viewH / 2;
+}
+
+function toImage(sx: number, sy: number): { x: number; y: number } {
+  return { x: (sx - viewW / 2) / cam.zoom + cam.x, y: (sy - viewH / 2) / cam.zoom + cam.y };
+}
+
+function pointerPosition(event: PointerEvent | WheelEvent): { mx: number; my: number; x: number; y: number } {
+  const rect = canvas.getBoundingClientRect();
+  const mx = event.clientX - rect.left;
+  const my = event.clientY - rect.top;
+  const image = toImage(mx, my);
+  return { mx, my, x: image.x, y: image.y };
+}
+
+function insideImage(x: number, y: number): boolean {
+  if (!state.image) return true;
+  return x >= 0 && x <= state.imageW && y >= 0 && y <= state.imageH;
+}
+
+function clampToImage(x: number, y: number): { x: number; y: number } {
+  if (!state.image) return { x, y };
+  return { x: clamp(x, 0, state.imageW), y: clamp(y, 0, state.imageH) };
+}
+
+function hitPoint(mx: number, my: number): number {
+  for (let i = state.points.length - 1; i >= 0; i--) {
+    const point = state.points[i];
+    if (Math.hypot(mx - screenX(point.x), my - screenY(point.y)) <= 10) return i;
+  }
+  return -1;
+}
+
+function hitSegment(mx: number, my: number): number {
+  let best = -1;
+  let bestDistance = 9;
+  for (let i = 0; i < state.points.length - 1; i++) {
+    const a = state.points[i];
+    const b = state.points[i + 1];
+    const distance = segmentDistance(
+      mx,
+      my,
+      screenX(a.x),
+      screenY(a.y),
+      screenX(b.x),
+      screenY(b.y),
+    );
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = i + 1;
+    }
+  }
+  return best;
+}
+
+function segmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSq = dx * dx + dy * dy;
+  const t = lengthSq > 1e-6 ? clamp(((px - ax) * dx + (py - ay) * dy) / lengthSq, 0, 1) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+/* ---------- drawing ---------- */
+
+function drawScene(): void {
+  const c = ctx!;
+  c.clearRect(0, 0, viewW, viewH);
+  c.fillStyle = '#11160d';
+  c.fillRect(0, 0, viewW, viewH);
+
+  c.save();
+  c.translate(viewW / 2, viewH / 2);
+  c.scale(cam.zoom, cam.zoom);
+  c.translate(-cam.x, -cam.y);
+
+  if (state.image) {
+    c.imageSmoothingEnabled = true;
+    c.drawImage(state.image, 0, 0, state.imageW, state.imageH);
+    c.fillStyle = 'rgba(10, 15, 7, 0.16)';
+    c.fillRect(0, 0, state.imageW, state.imageH);
+    c.strokeStyle = 'rgba(243, 235, 217, 0.2)';
+    c.lineWidth = 1.5 / cam.zoom;
+    c.strokeRect(0, 0, state.imageW, state.imageH);
+  } else if (state.geo) {
+    drawBasemap(state.geo);
+  } else {
+    const step = 100;
+    const left = cam.x - viewW / (2 * cam.zoom);
+    const top = cam.y - viewH / (2 * cam.zoom);
+    const right = cam.x + viewW / (2 * cam.zoom);
+    const bottom = cam.y + viewH / (2 * cam.zoom);
+    c.beginPath();
+    for (let x = Math.floor(left / step) * step; x <= right; x += step) {
+      c.moveTo(x, top);
+      c.lineTo(x, bottom);
+    }
+    for (let y = Math.floor(top / step) * step; y <= bottom; y += step) {
+      c.moveTo(left, y);
+      c.lineTo(right, y);
+    }
+    c.strokeStyle = 'rgba(150, 170, 120, 0.08)';
+    c.lineWidth = 1 / cam.zoom;
+    c.stroke();
+  }
+  c.restore();
+
+  if (preview) drawRoad(preview);
+  drawSkeleton();
+  if (preview) drawGates(preview);
+  drawCalibration();
+  updateRuler();
+}
+
+/* ---------- satellite tiles ---------- */
+
+const tileCache = new Map<string, HTMLImageElement>();
+const tilePending = new Set<string>();
+const tileFailed = new Set<string>();
+let tileBudgetWarned = false;
+
+function tileAt(z: number, x: number, y: number): HTMLImageElement | null {
+  const key = `${z}/${x}/${y}`;
+  const cached = tileCache.get(key);
+  if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  if (tilePending.has(key) || tileFailed.has(key)) return null;
+  tilePending.add(key);
+  const image = new Image();
+  image.crossOrigin = 'anonymous';
+  image.decoding = 'async';
+  image.onload = () => {
+    tilePending.delete(key);
+    tileCache.set(key, image);
+    if (tileCache.size > 700) {
+      for (const stale of [...tileCache.keys()].slice(0, 200)) tileCache.delete(stale);
+    }
+  };
+  image.onerror = () => {
+    tilePending.delete(key);
+    tileFailed.add(key);
+    if (!tileBudgetWarned) {
+      tileBudgetWarned = true;
+      toast('Не удалось загрузить тайлы спутника — проверьте интернет', true);
+    }
+  };
+  image.src = SAT_PROVIDER.url(z, x, y);
+  return null;
+}
+
+/**
+ * Draws the live tile mosaic inside the current canvas transform, so the rest
+ * of the editor keeps using plain image-pixel coordinates.
+ */
+function drawBasemap(anchor: CustomTrackGeo): void {
+  const c = ctx!;
+  const tileZoom = clamp(
+    Math.round(anchor.zoom + Math.log2(cam.zoom)),
+    SAT_PROVIDER.minZoom,
+    SAT_PROVIDER.maxZoom,
+  );
+  const factor = 2 ** (tileZoom - anchor.zoom);
+  const originX = lonToGlobalPx(anchor.lon, anchor.zoom);
+  const originY = latToGlobalPx(anchor.lat, anchor.zoom);
+  const left = cam.x - viewW / (2 * cam.zoom);
+  const top = cam.y - viewH / (2 * cam.zoom);
+  const right = cam.x + viewW / (2 * cam.zoom);
+  const bottom = cam.y + viewH / (2 * cam.zoom);
+
+  const tiles = Math.max(1, 2 ** tileZoom);
+  const tileSize = (256 * 2 ** (anchor.zoom - tileZoom));
+  const tx0 = Math.floor(((originX + left) * factor) / 256);
+  const tx1 = Math.floor(((originX + right) * factor) / 256);
+  const ty0 = Math.floor(((originY + top) * factor) / 256);
+  const ty1 = Math.floor(((originY + bottom) * factor) / 256);
+
+  c.fillStyle = '#1d271a';
+  c.fillRect(left, top, right - left, bottom - top);
+  c.imageSmoothingEnabled = true;
+
+  for (let ty = ty0; ty <= ty1; ty++) {
+    if (ty < 0 || ty >= tiles) continue;
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const wrapped = ((tx % tiles) + tiles) % tiles;
+      const image = tileAt(tileZoom, wrapped, ty);
+      const dx = tx * tileSize - originX;
+      const dy = ty * tileSize - originY;
+      if (image) {
+        c.drawImage(image, dx, dy, tileSize, tileSize);
+      } else {
+        c.fillStyle = (tx + ty) % 2 === 0 ? '#243020' : '#1c2619';
+        c.fillRect(dx, dy, tileSize, tileSize);
+      }
+    }
+  }
+
+  c.fillStyle = 'rgba(10, 15, 7, 0.12)';
+  c.fillRect(left, top, right - left, bottom - top);
+}
+
+function drawRoad(raw: RawTrack): void {
+  const c = ctx!;
+  const roadWidth = Math.max(3, ((state.halfWidth * 2) / state.scale) * cam.zoom);
+  const all = new Path2D();
+  const paths: Record<SurfaceKind, Path2D> = {
+    gravel: new Path2D(),
+    tarmac: new Path2D(),
+  };
+
+  for (const run of raw.surfaceRuns) {
+    const from = run.from;
+    const to = Math.min(raw.samples.length - 1, run.to - 1);
+    if (to <= from) continue;
+    const path = paths[run.surface];
+    for (let i = from; i <= to; i++) {
+      const sample = raw.samples[i];
+      const x = screenX(sample.x / state.scale);
+      const y = screenY(sample.y / state.scale);
+      if (i === from) {
+        path.moveTo(x, y);
+        all.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+        all.lineTo(x, y);
+      }
+    }
+  }
+
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(5, 8, 4, 0.72)';
+  c.lineWidth = roadWidth + 4;
+  c.stroke(all);
+  c.strokeStyle = '#d8c39b';
+  c.lineWidth = roadWidth;
+  c.stroke(paths.gravel);
+  c.strokeStyle = '#9a9a92';
+  c.stroke(paths.tarmac);
+
+  // Thin centreline makes the driven line obvious at a glance.
+  c.strokeStyle = 'rgba(30, 26, 18, 0.35)';
+  c.lineWidth = Math.max(1, roadWidth * 0.1);
+  c.stroke(all);
+}
+
+function drawSkeleton(): void {
+  const c = ctx!;
+  if (state.points.length > 1) {
+    c.beginPath();
+    state.points.forEach((point, i) => {
+      const x = screenX(point.x);
+      const y = screenY(point.y);
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    });
+    c.setLineDash([4, 5]);
+    c.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    c.lineWidth = 1.2;
+    c.stroke();
+    c.setLineDash([]);
+  }
+
+  state.points.forEach((point, i) => {
+    const x = screenX(point.x);
+    const y = screenY(point.y);
+    const selected = state.selected === i;
+    const hovered = state.hoverPoint === i;
+    const radius = selected ? 7.5 : hovered ? 6.5 : 5;
+    c.beginPath();
+    c.arc(x, y, radius, 0, Math.PI * 2);
+    c.fillStyle = point.surface === 'tarmac' ? '#c7c7c0' : '#e6c894';
+    c.fill();
+    c.lineWidth = selected ? 3 : 2;
+    c.strokeStyle = selected ? '#ff7a2f' : 'rgba(17, 22, 13, 0.92)';
+    c.stroke();
+  });
+
+  if (state.points.length >= 2) {
+    drawStartFinish(state.points[0], state.points[state.points.length - 1]);
+  }
+}
+
+function drawStartFinish(start: CustomTrackPoint, finish: CustomTrackPoint): void {
+  const c = ctx!;
+  const sx = screenX(start.x);
+  const sy = screenY(start.y);
+  c.beginPath();
+  c.arc(sx, sy, 11, 0, Math.PI * 2);
+  c.strokeStyle = 'rgba(116, 220, 150, 0.75)';
+  c.lineWidth = 2;
+  c.stroke();
+  c.font = '700 10px "Segoe UI", system-ui, sans-serif';
+  c.fillStyle = '#74dc96';
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillText('СТАРТ', sx + 15, sy - 11);
+
+  const fx = screenX(finish.x);
+  const fy = screenY(finish.y);
+  const cell = 5;
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < 2; j++) {
+      c.fillStyle = (i + j) % 2 === 0 ? '#f3ebd9' : '#1b2116';
+      c.fillRect(fx - cell + i * cell, fy - cell + j * cell, cell, cell);
+    }
+  }
+  c.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+  c.lineWidth = 1.5;
+  c.strokeRect(fx - cell, fy - cell, cell * 2, cell * 2);
+  c.fillStyle = '#f3ebd9';
+  c.fillText('ФИНИШ', fx + 14, fy - 11);
+}
+
+function drawGates(raw: RawTrack): void {
+  const c = ctx!;
+  const step = raw.length / Math.max(1, raw.samples.length - 1);
+  const points = [raw.length / 3, (raw.length * 2) / 3];
+  points.forEach((s, i) => {
+    const sample = raw.samples[clamp(Math.round(s / step), 0, raw.samples.length - 1)];
+    const x = screenX(sample.x / state.scale);
+    const y = screenY(sample.y / state.scale);
+    c.beginPath();
+    c.arc(x, y, 6, 0, Math.PI * 2);
+    c.fillStyle = '#ff9a4a';
+    c.fill();
+    c.strokeStyle = 'rgba(20, 15, 8, 0.9)';
+    c.lineWidth = 2;
+    c.stroke();
+    c.font = '600 9px "Segoe UI", system-ui, sans-serif';
+    c.fillStyle = '#ffbe76';
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillText(`КП${i + 1}`, x + 9, y + 9);
+  });
+}
+
+function drawCalibration(): void {
+  if (!calA) return;
+  const c = ctx!;
+  const end = calB ?? calCursor ?? calA;
+  const ax = screenX(calA.x);
+  const ay = screenY(calA.y);
+  const bx = screenX(end.x);
+  const by = screenY(end.y);
+  c.beginPath();
+  c.moveTo(ax, ay);
+  c.lineTo(bx, by);
+  c.strokeStyle = '#74dc96';
+  c.lineWidth = 2;
+  c.setLineDash([7, 5]);
+  c.stroke();
+  c.setLineDash([]);
+  for (const [x, y] of [
+    [ax, ay],
+    [bx, by],
+  ]) {
+    c.beginPath();
+    c.arc(x, y, 5, 0, Math.PI * 2);
+    c.fillStyle = '#74dc96';
+    c.fill();
+    c.strokeStyle = 'rgba(17, 22, 13, 0.9)';
+    c.lineWidth = 2;
+    c.stroke();
+  }
+  const pixels = Math.hypot(end.x - calA.x, end.y - calA.y);
+  if (state.calibrated && state.scale > 0) {
+    const metres = pixels * state.scale;
+    c.font = '600 11px "Segoe UI", system-ui, sans-serif';
+    c.fillStyle = '#74dc96';
+    c.textAlign = 'center';
+    c.textBaseline = 'bottom';
+    c.fillText(`${Math.round(metres)} м`, (ax + bx) / 2, (ay + by) / 2 - 8);
+  }
+}
+
+function updateRuler(): void {
+  if (!state.calibrated) {
+    ruler.style.visibility = 'hidden';
+    return;
+  }
+  ruler.style.visibility = 'visible';
+  const metresPerPixel = state.scale / cam.zoom;
+  const target = 110 * metresPerPixel;
+  const choices = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+  let chosen = choices[0];
+  for (const value of choices) if (value <= target) chosen = value;
+  rulerBar.style.width = `${Math.round(chosen / metresPerPixel)}px`;
+  rulerLabel.textContent = chosen >= 1000 ? `${chosen / 1000} км` : `${chosen} м`;
+}
+
+/* ---------- history ---------- */
+
+function snapshot(): Snapshot {
+  return {
+    points: state.points.map((point) => ({ ...point })),
+    scale: state.scale,
+    halfWidth: state.halfWidth,
+    calibrated: state.calibrated,
+  };
+}
+
+function pushUndo(): void {
+  undoStack.push(snapshot());
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack = [];
+  state.dirty = true;
+  updateHistoryButtons();
+}
+
+function applySnapshot(snap: Snapshot): void {
+  state.points = snap.points.map((point) => ({ ...point }));
+  state.scale = snap.scale;
+  state.halfWidth = snap.halfWidth;
+  state.calibrated = snap.calibrated;
+  state.selected = null;
+  widthInput.value = String(state.halfWidth * 2);
+  updateWidthLabel();
+  refreshPreview();
+  updateEmptyState();
+}
+
+function undo(): void {
+  if (!undoStack.length) return;
+  redoStack.push(snapshot());
+  applySnapshot(undoStack.pop()!);
+  state.dirty = true;
+  updateHistoryButtons();
+}
+
+function redo(): void {
+  if (!redoStack.length) return;
+  undoStack.push(snapshot());
+  applySnapshot(redoStack.pop()!);
+  state.dirty = true;
+  updateHistoryButtons();
+}
+
+function clearHistory(): void {
+  undoStack = [];
+  redoStack = [];
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons(): void {
+  byId<HTMLButtonElement>('btn-undo').disabled = undoStack.length === 0;
+  byId<HTMLButtonElement>('btn-redo').disabled = redoStack.length === 0;
+}
+
+/* ---------- tools ---------- */
+
+function setTool(tool: Tool): void {
+  if (tool === 'calibrate' && state.geo) {
+    toast('Масштаб спутника считается по координатам автоматически');
+    return;
+  }
+  state.tool = tool;
+  if (tool !== 'calibrate') {
+    calA = null;
+    calB = null;
+    calCursor = null;
+  }
+  byId('tool-trace').classList.toggle('active', tool === 'trace');
+  byId('tool-calibrate').classList.toggle('active', tool === 'calibrate');
+  canvas.classList.toggle('calibrating', tool === 'calibrate');
+  updateHint();
+}
+
+function setSurface(surface: SurfaceKind): void {
+  state.surface = surface;
+  if (state.selected !== null && state.points[state.selected]) {
+    pushUndo();
+    state.points[state.selected].surface = surface;
+    refreshPreview();
+  }
+  updateSurfaceButtons();
+}
+
+function updateSurfaceButtons(): void {
+  const current =
+    state.selected !== null && state.points[state.selected]
+      ? state.points[state.selected].surface
+      : state.surface;
+  document.querySelectorAll<HTMLButtonElement>('#surface-seg [data-surface]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.surface === current);
+  });
+}
+
+function updateWidthLabel(): void {
+  widthLabel.textContent = `${(state.halfWidth * 2).toFixed(1)} м`;
+}
+
+function updateCursor(): void {
+  canvas.classList.toggle('hover-point', state.hoverPoint >= 0 && !drag);
+  canvas.classList.toggle('dragging', Boolean(drag) && drag!.moved);
+  canvas.classList.toggle('panning', Boolean(pan));
+}
+
+/* ---------- pointer / keyboard ---------- */
+
+function bindUi(): void {
+  byId('btn-image').addEventListener('click', () => fileInput.click());
+  byId('btn-image-empty').addEventListener('click', () => fileInput.click());
+  byId('btn-geo').addEventListener('click', () => void showBasemap());
+  byId('btn-geo-empty').addEventListener('click', () => void showBasemap());
+  btnGeoHide.addEventListener('click', hideBasemap);
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (file) void importImage(file);
+  });
+
+  byId('btn-new').addEventListener('click', () => void newTrack());
+  byId('btn-save').addEventListener('click', () => void saveTrack());
+  byId('btn-play').addEventListener('click', () => void playTrack());
+  byId('btn-export').addEventListener('click', () => void exportTrack());
+  byId('btn-import').addEventListener('click', () => trackFileInput.click());
+  trackFileInput.addEventListener('change', () => {
+    const file = trackFileInput.files?.[0];
+    trackFileInput.value = '';
+    if (file) void importTrackFile(file);
+  });
+  byId('btn-undo').addEventListener('click', undo);
+  byId('btn-redo').addEventListener('click', redo);
+  byId('btn-fit').addEventListener('click', fitView);
+  byId('tool-trace').addEventListener('click', () => setTool('trace'));
+  byId('tool-calibrate').addEventListener('click', () => setTool('calibrate'));
+  byId('btn-refresh').addEventListener('click', () => void refreshTracks());
+  updateHistoryButtons();
+
+  nameInput.addEventListener('input', () => {
+    state.name = nameInput.value;
+    state.dirty = true;
+  });
+
+  widthInput.addEventListener('pointerdown', pushUndo);
+  widthInput.addEventListener('input', () => {
+    state.halfWidth = Number(widthInput.value) / 2;
+    updateWidthLabel();
+    refreshPreview();
+  });
+  state.halfWidth = Number(widthInput.value) / 2;
+  updateWidthLabel();
+
+  document.querySelectorAll<HTMLButtonElement>('#surface-seg [data-surface]').forEach((button) => {
+    button.addEventListener('click', () => setSurface(button.dataset.surface as SurfaceKind));
+  });
+  updateSurfaceButtons();
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+  canvas.addEventListener('auxclick', (event) => event.preventDefault());
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', (event) => {
+    if (event.code === 'Space') spaceDown = false;
+  });
+  window.addEventListener('blur', () => {
+    spaceDown = false;
+  });
+  window.addEventListener('resize', resizeCanvas);
+
+  const stage = byId<HTMLElement>('stage');
+  stage.addEventListener('dragover', (event) => {
+    event.preventDefault();
+  });
+  stage.addEventListener('drop', (event) => {
+    const file = event.dataTransfer?.files?.[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    event.preventDefault();
+    void importImage(file);
+  });
+  window.addEventListener('paste', (event) => {
+    const item = Array.from(event.clipboardData?.items ?? []).find((entry) =>
+      entry.type.startsWith('image/'),
+    );
+    const file = item?.getAsFile();
+    if (!file) return;
+    event.preventDefault();
+    void importImage(file);
+  });
+
+  modalOk.addEventListener('click', () => closeModal(true));
+  modalCancel.addEventListener('click', () => closeModal(false));
+  modalInput.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') closeModal(true);
+    else if (event.key === 'Escape') closeModal(false);
+  });
+  modalEl.addEventListener('pointerdown', (event) => {
+    if (event.target === modalEl) closeModal(false);
+  });
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (modalOpen) return;
+  const pos = pointerPosition(event);
+
+  if (event.button === 2) {
+    const index = hitPoint(pos.mx, pos.my);
+    if (index >= 0) deletePoint(index);
+    return;
+  }
+  if (event.button !== 0 && event.button !== 1) return;
+
+  if (event.button === 1 || (event.button === 0 && spaceDown)) {
+    event.preventDefault();
+    pan = { mx: pos.mx, my: pos.my, camX: cam.x, camY: cam.y };
+    canvas.setPointerCapture(event.pointerId);
+    updateCursor();
+    return;
+  }
+
+  if (state.tool === 'calibrate') {
+    if (!insideImage(pos.x, pos.y)) return;
+    void calibrationClick(pos.x, pos.y);
+    return;
+  }
+
+  const index = hitPoint(pos.mx, pos.my);
+  if (index >= 0) {
+    state.selected = index;
+    drag = { index, moved: false };
+    canvas.setPointerCapture(event.pointerId);
+    updateSurfaceButtons();
+    refreshPreview();
+    updateCursor();
+    return;
+  }
+
+  const insertAt = hitSegment(pos.mx, pos.my);
+  if (insertAt >= 0) {
+    pushUndo();
+    state.points.splice(insertAt, 0, { x: pos.x, y: pos.y, surface: state.surface });
+    state.selected = insertAt;
+    refreshPreview();
+    updateSurfaceButtons();
+    return;
+  }
+
+  if (!insideImage(pos.x, pos.y)) return;
+  pushUndo();
+  state.points.push({ x: pos.x, y: pos.y, surface: state.surface });
+  state.selected = state.points.length - 1;
+  refreshPreview();
+  updateSurfaceButtons();
+}
+
+function onPointerMove(event: PointerEvent): void {
+  const pos = pointerPosition(event);
+
+  if (pan) {
+    cam.x = pan.camX - (pos.mx - pan.mx) / cam.zoom;
+    cam.y = pan.camY - (pos.my - pan.my) / cam.zoom;
+    return;
+  }
+
+  if (drag) {
+    const point = state.points[drag.index];
+    if (!point) return;
+    const clamped = clampToImage(pos.x, pos.y);
+    if (Math.hypot(clamped.x - point.x, clamped.y - point.y) > 0.15) {
+      if (!drag.moved) {
+        pushUndo();
+        drag.moved = true;
+      }
+      point.x = clamped.x;
+      point.y = clamped.y;
+      refreshPreview();
+      updateCursor();
+    }
+    return;
+  }
+
+  if (state.tool === 'calibrate' && calA) {
+    calCursor = { x: pos.x, y: pos.y };
+  }
+
+  state.hoverPoint = hitPoint(pos.mx, pos.my);
+  state.hoverSegment = state.hoverPoint < 0 ? hitSegment(pos.mx, pos.my) : -1;
+  updateCursor();
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (drag) {
+    drag = null;
+  }
+  const wasPan = Boolean(pan);
+  if (pan) {
+    pan = null;
+  }
+  if (wasPan) syncGeoInputsToView();
+  if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  updateCursor();
+}
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault();
+  const pos = pointerPosition(event);
+  const before = { x: pos.x, y: pos.y };
+  cam.zoom = clamp(cam.zoom * Math.exp(-event.deltaY * 0.0015), 0.01, 8);
+  const after = toImage(pos.mx, pos.my);
+  cam.x += before.x - after.x;
+  cam.y += before.y - after.y;
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (modalOpen) return;
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && event.code === 'KeyZ') {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if (mod && event.code === 'KeyY') {
+    event.preventDefault();
+    redo();
+    return;
+  }
+  if (event.code === 'Space') {
+    event.preventDefault();
+    spaceDown = true;
+    return;
+  }
+  if (event.code === 'Delete' || event.code === 'Backspace') {
+    event.preventDefault();
+    if (state.selected !== null) deletePoint(state.selected);
+    return;
+  }
+  if (event.code === 'Escape') {
+    calA = null;
+    calB = null;
+    calCursor = null;
+    state.selected = null;
+    state.hoverPoint = -1;
+    refreshPreview();
+    updateSurfaceButtons();
+    updateHint();
+    return;
+  }
+  if (event.code === 'KeyF') {
+    fitView();
+    return;
+  }
+  if (event.code === 'Digit1') {
+    setTool('trace');
+    return;
+  }
+  if (event.code === 'Digit2') {
+    setTool('calibrate');
+  }
+}
+
+function deletePoint(index: number): void {
+  if (index < 0 || index >= state.points.length) return;
+  pushUndo();
+  state.points.splice(index, 1);
+  state.selected = null;
+  state.hoverPoint = -1;
+  refreshPreview();
+  updateSurfaceButtons();
+  updateHint();
+}
+
+/* ---------- calibration ---------- */
+
+async function calibrationClick(x: number, y: number): Promise<void> {
+  if (!calA) {
+    calA = { x, y };
+    calB = null;
+    calCursor = { x, y };
+    updateHint();
+    return;
+  }
+  calB = { x, y };
+  const pixels = Math.hypot(calB.x - calA.x, calB.y - calA.y);
+  if (pixels < 2) {
+    calA = null;
+    calB = null;
+    toast('Точки слишком близко — попробуйте ещё раз', true);
+    return;
+  }
+  const metres = await askNumber(
+    'Масштаб снимка',
+    `Между точками ${Math.round(pixels)} пикселей. Укажите реальное расстояние.`,
+    Math.round(pixels),
+  );
+  if (metres === null || !(metres > 0)) {
+    calA = null;
+    calB = null;
+    calCursor = null;
+    updateHint();
+    return;
+  }
+  pushUndo();
+  state.scale = metres / pixels;
+  state.calibrated = true;
+  calA = null;
+  calB = null;
+  calCursor = null;
+  setTool('trace');
+  refreshPreview();
+  toast(`Масштаб: 1 пиксель = ${state.scale.toFixed(2)} м`);
+}
+
+/* ---------- image ---------- */
+
+async function importImage(file: Blob): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  try {
+    const source = await imageFromBlob(file);
+    const maxSide = 4096;
+    const ratio = Math.min(1, maxSide / Math.max(source.naturalWidth, source.naturalHeight));
+    const width = Math.max(1, Math.round(source.naturalWidth * ratio));
+    const height = Math.max(1, Math.round(source.naturalHeight * ratio));
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const offCtx = offscreen.getContext('2d');
+    if (!offCtx) throw new Error('canvas');
+    offCtx.drawImage(source, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => offscreen.toBlob(resolve, 'image/jpeg', 0.86));
+    if (!blob) throw new Error('encode');
+
+    state.imageBlob = blob;
+    state.image = await imageFromBlob(blob);
+    state.imageW = width;
+    state.imageH = height;
+    state.geo = null;
+    state.geoFocus = { x: 0, y: 0 };
+    state.points = [];
+    state.selected = null;
+    state.scale = 1;
+    state.calibrated = false;
+    state.dirty = true;
+    clearHistory();
+    fitView();
+    refreshPreview();
+    setTool('trace');
+    toast('Снимок загружен. Теперь задайте масштаб.');
+  } catch {
+    toast('Не удалось загрузить изображение', true);
+  }
+}
+
+function imageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('image'));
+    };
+    image.src = url;
+  });
+}
+
+/* ---------- satellite basemap ---------- */
+
+const GEO_STORAGE_KEY = 'longrally.editor.geo';
+
+function initGeoInputs(): void {
+  let lat = 55.7558;
+  let lon = 37.6173;
+  try {
+    const raw = localStorage.getItem(GEO_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { lat?: number; lon?: number };
+      if (Number.isFinite(parsed.lat) && Number.isFinite(parsed.lon)) {
+        lat = parsed.lat!;
+        lon = parsed.lon!;
+      }
+    }
+  } catch {
+    // localStorage may be blocked; the defaults are fine.
+  }
+  geoLat.value = lat.toFixed(5);
+  geoLon.value = lon.toFixed(5);
+  updateGeoUi();
+}
+
+function rememberGeo(lat: number, lon: number): void {
+  geoLat.value = lat.toFixed(5);
+  geoLon.value = lon.toFixed(5);
+  try {
+    localStorage.setItem(GEO_STORAGE_KEY, JSON.stringify({ lat, lon }));
+  } catch {
+    // Ignore quota/private-mode failures.
+  }
+}
+
+async function showBasemap(): Promise<void> {
+  const lat = Number(geoLat.value);
+  const lon = Number(geoLon.value);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    Math.abs(lat) > 85 ||
+    Math.abs(lon) > 180
+  ) {
+    toast('Введите широту от −85 до 85 и долготу от −180 до 180', true);
+    return;
+  }
+  rememberGeo(lat, lon);
+
+  if (state.geo) {
+    const target = geoToImage(state.geo, lat, lon);
+    state.geoFocus = target;
+    const side = sidePanel?.getBoundingClientRect().width ?? 0;
+    cam.x = target.x + side / (2 * cam.zoom);
+    cam.y = target.y;
+    updateGeoUi();
+    toast(`Спутник: ${lat.toFixed(4)}, ${lon.toFixed(4)}`);
+    return;
+  }
+
+  if (state.image || state.points.length > 0) {
+    const ok = await askConfirm(
+      'Перейти на спутник',
+      'Текущий снимок/точки будут заменены спутниковой картой с новым масштабом. Продолжить?',
+    );
+    if (!ok) return;
+  }
+
+  state.image = null;
+  state.imageBlob = null;
+  state.imageW = 0;
+  state.imageH = 0;
+  state.points = [];
+  state.selected = null;
+  state.hoverPoint = -1;
+  state.hoverSegment = -1;
+  clearHistory();
+
+  state.geo = { zoom: GEO_ZOOM, lat, lon };
+  state.scale = metresPerPixel(lat, GEO_ZOOM);
+  state.calibrated = true;
+  state.geoFocus = { x: 0, y: 0 };
+  const side = sidePanel?.getBoundingClientRect().width ?? 0;
+  cam.zoom = 0.7;
+  cam.x = side / (2 * cam.zoom);
+  cam.y = 0;
+  state.dirty = true;
+  setTool('trace');
+  refreshPreview();
+  updateGeoUi();
+  toast(`Спутник · ${state.scale.toFixed(2)} м/пикс. Масштаб точный.`);
+}
+
+function hideBasemap(): void {
+  if (!state.geo) return;
+  state.geo = null;
+  state.geoFocus = { x: 0, y: 0 };
+  if (!state.image) {
+    // Keep the derived scale if points exist, but make it explicit when empty.
+    state.calibrated = state.points.length > 0 && state.scale > 0;
+  }
+  updateGeoUi();
+  updateHint();
+  refreshPreview();
+  toast('Спутник скрыт');
+}
+
+function updateGeoUi(): void {
+  geoAttrib.classList.toggle('hidden', !state.geo);
+  btnGeoHide.disabled = !state.geo;
+  geoInfo.classList.toggle('active', Boolean(state.geo));
+  if (state.geo) {
+    geoInfo.textContent = `${SAT_PROVIDER.name} · ${state.scale.toFixed(2)} м/пикс · масштаб точный`;
+  } else if (state.image) {
+    geoInfo.textContent = 'Свой снимок: масштаб задаётся инструментом «⇔».';
+  } else {
+    geoInfo.textContent = 'Esri World Imagery · масштаб посчитается сам';
+  }
+}
+
+function syncGeoInputsToView(): void {
+  if (!state.geo) return;
+  const geo = imageToGeo(state.geo, cam.x, cam.y);
+  rememberGeo(geo.lat, geo.lon);
+}
+
+/* ---------- saved tracks ---------- */
+
+async function refreshTracks(): Promise<void> {
+  try {
+    trackMetas = await listCustomTracks();
+  } catch (error) {
+    console.warn('[LongRally editor] IndexedDB unavailable', error);
+    trackMetas = [];
+  }
+  renderTrackList();
+}
+
+function renderTrackList(): void {
+  if (!trackMetas.length) {
+    trackList.innerHTML = '<div class="empty">Сохранённых трасс пока нет. Обведите дорогу и нажмите «Сохранить».</div>';
+    return;
+  }
+  trackList.innerHTML = trackMetas
+    .map(
+      (meta) => `
+        <div class="track-row${meta.id === state.id ? ' current' : ''}">
+          <div class="track-main">
+            <b>${escapeHtml(meta.name)}</b>
+            <span>${(meta.length / 1000).toFixed(2)} км · ${meta.pointCount} т. · ${meta.gravelPct}% гр.</span>
+          </div>
+          <button class="mini" type="button" data-open="${meta.id}" title="Открыть">✎</button>
+          <button class="mini danger" type="button" data-delete="${meta.id}" title="Удалить">✕</button>
+        </div>`,
+    )
+    .join('');
+  trackList.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((button) => {
+    button.addEventListener('click', () => void openSaved(button.dataset.open!));
+  });
+  trackList.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((button) => {
+    button.addEventListener('click', () => void removeSaved(button.dataset.delete!));
+  });
+}
+
+async function openSaved(id: string): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  try {
+    const record = await loadCustomTrack(id);
+    if (!record) {
+      toast('Трасса не найдена', true);
+      return;
+    }
+    state.id = record.id;
+    state.seed = record.seed;
+    state.name = record.name;
+    state.points = record.points.map((point) => ({ ...point }));
+    state.scale = record.scale;
+    state.halfWidth = record.halfWidth;
+    state.geo = record.geo ? { ...record.geo } : null;
+    state.geoFocus = state.points.length ? { x: state.points[0].x, y: state.points[0].y } : { x: 0, y: 0 };
+    state.calibrated = state.geo ? true : state.scale > 0;
+    state.selected = null;
+    state.hoverPoint = -1;
+    state.hoverSegment = -1;
+    calA = null;
+    calB = null;
+    calCursor = null;
+    state.dirty = false;
+    nameInput.value = record.name;
+    widthInput.value = String(record.halfWidth * 2);
+    updateWidthLabel();
+    if (record.image) {
+      state.imageBlob = record.image;
+      state.image = await imageFromBlob(record.image);
+      state.imageW = state.image.naturalWidth;
+      state.imageH = state.image.naturalHeight;
+    } else {
+      state.image = null;
+      state.imageBlob = null;
+      state.imageW = 0;
+      state.imageH = 0;
+    }
+    if (state.geo) {
+      state.scale = metresPerPixel(state.geo.lat, state.geo.zoom);
+      state.calibrated = true;
+      rememberGeo(state.geo.lat, state.geo.lon);
+      setTool('trace');
+    }
+    clearHistory();
+    fitView();
+    refreshPreview();
+    updateSurfaceButtons();
+    renderTrackList();
+    toast(`Открыта «${record.name}»`);
+  } catch (error) {
+    console.warn('[LongRally editor] open failed', error);
+    toast('Не удалось открыть трассу', true);
+  }
+}
+
+async function removeSaved(id: string): Promise<void> {
+  const meta = trackMetas.find((entry) => entry.id === id);
+  const ok = await askConfirm(
+    'Удалить трассу',
+    `Удалить «${meta?.name ?? id}»? Это действие нельзя отменить.`,
+  );
+  if (!ok) return;
+  try {
+    await deleteCustomTrack(id);
+  } catch {
+    toast('Не удалось удалить трассу', true);
+    return;
+  }
+  if (state.id === id) {
+    state.id = null;
+    state.dirty = true;
+  }
+  await refreshTracks();
+  toast('Трасса удалена');
+}
+
+async function saveTrack(showToast = true): Promise<boolean> {
+  if (!state.calibrated) {
+    toast('Сначала задайте масштаб снимка', true);
+    setTool('calibrate');
+    return false;
+  }
+  if (state.points.length < 2 || !preview) {
+    toast('Добавьте минимум две точки', true);
+    return false;
+  }
+  if (preview.length < 200) {
+    toast('Трасса слишком короткая: нужно минимум 200 м', true);
+    return false;
+  }
+  if (preview.length > 15000) {
+    toast('Трасса длиннее 15 км — проверьте масштаб снимка', true);
+    return false;
+  }
+  const name = nameInput.value.trim() || 'Моя трасса';
+  state.name = name;
+  if (!state.id) {
+    state.seed = 1 + Math.floor(Math.random() * 2_000_000_000);
+    state.id = 'c' + state.seed.toString(36);
+  }
+  const gravel = preview.samples.filter((sample) => sample.surface === 'gravel').length;
+  const record: CustomTrack = {
+    id: state.id,
+    seed: state.seed,
+    name,
+    length: preview.length,
+    pointCount: state.points.length,
+    gravelPct: Math.round((gravel / preview.samples.length) * 100),
+    updatedAt: Date.now(),
+    points: state.points.map((point) => ({ ...point })),
+    scale: state.scale,
+    halfWidth: state.halfWidth,
+    geo: state.geo ? { ...state.geo } : null,
+    image: state.imageBlob,
+  };
+  try {
+    await saveCustomTrack(record);
+  } catch (error) {
+    console.warn('[LongRally editor] save failed', error);
+    toast('Не удалось сохранить: браузер запретил хранилище', true);
+    return false;
+  }
+  state.dirty = false;
+  await refreshTracks();
+  if (showToast) toast(`Сохранено: ${name}`);
+  return true;
+}
+
+async function playTrack(): Promise<void> {
+  if (!(await saveTrack(false))) return;
+  if (!state.id) return;
+  location.href = `./index.html?track=${encodeURIComponent(state.id)}`;
+}
+
+async function exportTrack(): Promise<void> {
+  if (state.points.length < 2 || !preview) {
+    toast('Сначала обведите трассу', true);
+    return;
+  }
+  const name = nameInput.value.trim() || 'Моя трасса';
+  let imageDataUrl: string | null = null;
+  if (state.imageBlob) {
+    try { imageDataUrl = await blobToDataUrl(state.imageBlob); } catch { imageDataUrl = null; }
+  }
+  const record: CustomTrack = {
+    id: state.id ?? ('c' + (1 + Math.floor(Math.random() * 2_000_000_000)).toString(36)),
+    seed: state.seed || 1 + Math.floor(Math.random() * 2_000_000_000),
+    name,
+    length: preview.length,
+    pointCount: state.points.length,
+    gravelPct: Math.round((preview.samples.filter((s) => s.surface === 'gravel').length / preview.samples.length) * 100),
+    updatedAt: Date.now(),
+    points: state.points.map((point) => ({ ...point })),
+    scale: state.scale,
+    halfWidth: state.halfWidth,
+    geo: state.geo ? { ...state.geo } : null,
+    image: state.imageBlob,
+  };
+  const file = trackToFile(record, imageDataUrl);
+  file.id = record.id;
+  downloadTrackFile(file, trackFileName(name));
+  toast('Файл трассы сохранён');
+}
+
+async function importTrackFile(file: File): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  try {
+    const text = await file.text();
+    const parsed = parseTrackFile(text);
+    const name = parsed.name || file.name.replace(/\.longrally-track\.json$|\.json$/i, '') || 'Импортированная трасса';
+    const seed = parsed.seed;
+    const raw = buildCustomRaw({ points: parsed.points, scale: parsed.scale, halfWidth: parsed.halfWidth });
+    if (!raw) throw new Error('Трасса в файле не содержит линии.');
+    const gravel = raw.samples.filter((s) => s.surface === 'gravel').length;
+    const record: CustomTrack = {
+      id: parsed.id ?? ('c' + seed.toString(36) + '-' + Date.now().toString(36).slice(-4)),
+      seed,
+      name,
+      length: raw.length,
+      pointCount: parsed.points.length,
+      gravelPct: Math.round((gravel / raw.samples.length) * 100),
+      updatedAt: Date.now(),
+      points: parsed.points.map((p) => ({ ...p })),
+      scale: parsed.scale,
+      halfWidth: parsed.halfWidth,
+      geo: parsed.geo ? { ...parsed.geo } : null,
+      image: parsed.image,
+    };
+    await saveCustomTrack(record);
+    await refreshTracks();
+    state.id = record.id;
+    state.seed = record.seed;
+    state.name = record.name;
+    state.points = record.points.map((p) => ({ ...p }));
+    state.scale = record.scale;
+    state.halfWidth = record.halfWidth;
+    state.geo = record.geo ? { ...record.geo } : null;
+    state.geoFocus = state.points.length ? { x: state.points[0].x, y: state.points[0].y } : { x: 0, y: 0 };
+    state.calibrated = state.geo ? true : state.scale > 0;
+    state.selected = null; state.hoverPoint = -1; state.hoverSegment = -1;
+    calA = null; calB = null; calCursor = null; state.dirty = false;
+    nameInput.value = record.name;
+    widthInput.value = String(record.halfWidth * 2);
+    updateWidthLabel();
+    if (record.image) {
+      state.imageBlob = record.image;
+      state.image = await imageFromBlob(record.image);
+      state.imageW = state.image.naturalWidth;
+      state.imageH = state.image.naturalHeight;
+    } else {
+      state.image = null; state.imageBlob = null; state.imageW = 0; state.imageH = 0;
+    }
+    if (state.geo) {
+      state.scale = metresPerPixel(state.geo.lat, state.geo.zoom);
+      state.calibrated = true;
+      rememberGeo(state.geo.lat, state.geo.lon);
+      setTool('trace');
+    }
+    clearHistory();
+    fitView();
+    refreshPreview();
+    updateSurfaceButtons();
+    renderTrackList();
+    toast(`Импортировано: ${name}`);
+  } catch (error) {
+    console.warn('[LongRally editor] import failed', error);
+    toast(error instanceof Error ? error.message : 'Не удалось импортировать трассу', true);
+  }
+}
+
+async function newTrack(): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  state.points = [];
+  state.selected = null;
+  state.hoverPoint = -1;
+  state.hoverSegment = -1;
+  state.id = null;
+  state.seed = 0;
+  state.name = 'Моя трасса';
+  nameInput.value = state.name;
+  state.dirty = false;
+  clearHistory();
+  refreshPreview();
+  updateSurfaceButtons();
+  if (state.image || state.geo) fitView();
+  toast('Новая трасса');
+}
+
+/* ---------- modal / toast ---------- */
+
+function toast(text: string, warn = false): void {
+  toastEl.textContent = text;
+  toastEl.className = `toast show${warn ? ' warn' : ''}`;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastEl.className = 'toast';
+  }, 2600);
+}
+
+function askNumber(title: string, text: string, value: number): Promise<number | null> {
+  modalField.classList.add('visible');
+  modalInput.value = String(Math.max(1, Math.round(value)));
+  return openModal(title, text, 'Готово').then((result) =>
+    result.ok && Number.isFinite(result.value) && result.value > 0 ? result.value : null,
+  );
+}
+
+function askConfirm(title: string, text: string): Promise<boolean> {
+  modalField.classList.remove('visible');
+  return openModal(title, text, 'Да').then((result) => result.ok);
+}
+
+function openModal(
+  title: string,
+  text: string,
+  okLabel: string,
+): Promise<{ ok: boolean; value: number }> {
+  modalTitle.textContent = title;
+  modalText.textContent = text;
+  modalOk.textContent = okLabel;
+  modalEl.classList.remove('hidden');
+  modalOpen = true;
+  window.setTimeout(() => {
+    if (modalField.classList.contains('visible')) {
+      modalInput.focus();
+      modalInput.select();
+    } else {
+      modalOk.focus();
+    }
+  }, 20);
+  return new Promise((resolve) => {
+    modalResolve = resolve;
+  });
+}
+
+function closeModal(ok: boolean): void {
+  if (!modalResolve) return;
+  const resolve = modalResolve;
+  modalResolve = null;
+  modalOpen = false;
+  modalEl.classList.add('hidden');
+  resolve({ ok, value: Number(modalInput.value) });
+}
+
+async function confirmDiscard(): Promise<boolean> {
+  if (!state.dirty) return true;
+  return askConfirm(
+    'Несохранённые изменения',
+    'В текущей трассе есть несохранённые изменения. Продолжить без сохранения?',
+  );
+}
+
+/* ---------- misc ---------- */
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
