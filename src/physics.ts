@@ -74,10 +74,10 @@ export interface CarDef {
 }
 
 /**
- * ???-21053 (Lada 1500). 1.45L carb (2105), 4-speed gearbox.
+ * ВАЗ-21053 (Lada 1500). 1.45L carb (2105), 4-speed gearbox.
  */
 export const VAZ_21053: CarSpec = {
-  name: '???-21053',
+  name: 'ВАЗ-21053',
   mass: 1060,
   wheelbase: 2.424,
   frontAxle: 1.13,
@@ -207,7 +207,7 @@ export const MITSUBISHI_EVO_X: CarSpec = {
 };
 
 export const CAR_DEFS: CarDef[] = [
-  { id: 'vaz-21053', label: '???-21053', spec: VAZ_21053 },
+  { id: 'vaz-21053', label: 'ВАЗ-21053', spec: VAZ_21053 },
   { id: 'lada-kalina-rally', label: 'Lada Kalina Rally 1600', spec: LADA_KALINA_RALLY },
   { id: 'mitsubishi-evo-x', label: 'Mitsubishi Lancer Evo X', spec: MITSUBISHI_EVO_X },
 ];

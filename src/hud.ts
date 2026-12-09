@@ -163,11 +163,11 @@ export class Hud {
     if (track) {
       const pct = Math.max(0, Math.min(100, (info.s / track.length) * 100));
       this.els.progressFill.style.width = `${pct.toFixed(2)}%`;
-      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} ??`; 
+      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} км`;
     }
 
     if (this.cpDone !== info.cpDone) this.cpDone = info.cpDone;
-    const cpText = info.cpTotal > 0 ? `?? ${this.cpDone}/${info.cpTotal}` : '?? ???';
+    const cpText = info.cpTotal > 0 ? `КП ${this.cpDone}/${info.cpTotal}` : 'КП нет';
     if (this.els.cpStatus.textContent !== cpText) this.els.cpStatus.textContent = cpText;
     if (this.els.cpLabel.textContent !== cpText) this.els.cpLabel.textContent = cpText;
 
@@ -220,7 +220,7 @@ export class Hud {
             <div><b>${tarmacPct}%</b><span>асфальт</span></div>
           </div>
                               <div class="best-line">
-            ${best ? `?????? ?????: <b>${formatTime(best.time)}</b> ? ??????? ?? ??????` : '??????? ??????? ??? ???'}
+            ${best ? `Лучшее время: <b>${formatTime(best.time)}</b> — призрак на трассе` : 'Лучшего времени ещё нет'}
           </div>
         </div>
         <div class="car-select">
@@ -643,7 +643,7 @@ export class Hud {
     ctx.fillStyle = 'rgba(243,235,217,0.45)';
     ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('x1000 ??/???', cx, cy + r * 0.38);
+    ctx.fillText('x1000 об/мин', cx, cy + r * 0.38);
 
     // needle
     const needleA = rpmToA(rpm);
