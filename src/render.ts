@@ -272,8 +272,10 @@ export class Renderer {
       // camera space
       const cxv = dx * rx + dy * ry + dz * rz;
       const cyv = dx * ux + dy * uy + dz * uz;
-      const czv = dx * fx + dy * fy + dz * fz;
-      if (czv <= 0.5) return null;
+      let czv = dx * fx + dy * fy + dz * fz;
+      if (czv <= 0.05) return null;
+      // Clamp to near plane to avoid holes when a quad crosses camera near plane.
+      if (czv < 0.35) czv = 0.35;
       const scale = focal / czv;
       return {
         x: width * 0.5 + cxv * scale,
@@ -425,17 +427,26 @@ export class Renderer {
       const b = track.samples[i + 1];
       if (!b) continue;
       const surface = a.surface;
+      const wa = a.halfWidth;
+      const wb = b.halfWidth;
+      const shoulderA = wa + 2.2;
+      const shoulderB = wb + 2.2;
+      const az = a.z ?? 0;
+      const bz = b.z ?? 0;
+      const aOuterL = terrainHeightAt(track.terrain, a.x + a.nx * shoulderA, a.y + a.ny * shoulderA) - 0.03;
+      const aOuterR = terrainHeightAt(track.terrain, a.x - a.nx * shoulderA, a.y - a.ny * shoulderA) - 0.03;
+      const bOuterL = terrainHeightAt(track.terrain, b.x + b.nx * shoulderB, b.y + b.ny * shoulderB) - 0.03;
+      const bOuterR = terrainHeightAt(track.terrain, b.x - b.nx * shoulderB, b.y - b.ny * shoulderB) - 0.03;
 
-      // shoulder
-      this.drawRoadQuad(ctx, cam, a, b, a.halfWidth + 1.2, b.halfWidth + 1.2, surface === 'tarmac' ? '#7a7668' : '#8a7a5a', 0);
+      // soft shoulder blended into terrain (hides holes/gaps on slopes)
+      this.drawRoadQuad(ctx, cam, a, b, shoulderA, shoulderB, surface === 'tarmac' ? '#6f6a5a' : '#7f7155', 0, [aOuterL, aOuterR, 0, 0], [bOuterL, bOuterR, 0, 0]);
       // road
-      this.drawRoadQuad(ctx, cam, a, b, a.halfWidth, b.halfWidth, surface === 'tarmac' ? '#5a5854' : '#a48f6d', 0.01);
+      this.drawRoadQuad(ctx, cam, a, b, wa, wb, surface === 'tarmac' ? '#5a5854' : '#a48f6d', 0.02);
       // center-ish tint / wheel rut hint
       if (surface === 'gravel') {
-        this.drawRoadQuad(ctx, cam, a, b, a.halfWidth * 0.35, b.halfWidth * 0.35, '#b8a480', 0.015);
+        this.drawRoadQuad(ctx, cam, a, b, wa * 0.35, wb * 0.35, '#b8a480', 0.03);
       } else {
-        // faint darker lane
-        this.drawRoadQuad(ctx, cam, a, b, a.halfWidth * 0.85, b.halfWidth * 0.85, '#64625d', 0.012);
+        this.drawRoadQuad(ctx, cam, a, b, wa * 0.85, wb * 0.85, '#64625d', 0.025);
       }
     }
 
@@ -470,13 +481,15 @@ export class Renderer {
     wb: number,
     color: string,
     z: number,
+    zAOverride?: [number, number, number, number],
+    zBOverride?: [number, number, number, number],
   ): void {
     const za = (a.z ?? 0) + z;
     const zb = (b.z ?? 0) + z;
-    const p1 = cam.project(a.x + a.nx * wa, a.y + a.ny * wa, za);
-    const p2 = cam.project(b.x + b.nx * wb, b.y + b.ny * wb, zb);
-    const p3 = cam.project(b.x - b.nx * wb, b.y - b.ny * wb, zb);
-    const p4 = cam.project(a.x - a.nx * wa, a.y - a.ny * wa, za);
+    const p1 = cam.project(a.x + a.nx * wa, a.y + a.ny * wa, zAOverride ? zAOverride[0] : za);
+    const p2 = cam.project(b.x + b.nx * wb, b.y + b.ny * wb, zBOverride ? zBOverride[0] : zb);
+    const p3 = cam.project(b.x - b.nx * wb, b.y - b.ny * wb, zBOverride ? zBOverride[1] : zb);
+    const p4 = cam.project(a.x - a.nx * wa, a.y - a.ny * wa, zAOverride ? zAOverride[1] : za);
     if (!p1 || !p2 || !p3 || !p4) return;
     // backface/degenerate guard
     const area = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
