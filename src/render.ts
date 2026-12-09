@@ -258,6 +258,7 @@ export class Renderer {
     ux /= ul; uy /= ul; uz /= ul;
 
     const focal = Math.min(width, height) * 0.95;
+    const horizonY = height * 0.40;
 
     const project = (wx: number, wy: number, wz: number): Proj | null => {
       const dx = wx - camX;
@@ -271,53 +272,56 @@ export class Renderer {
       const scale = focal / czv;
       return {
         x: width * 0.5 + cxv * scale,
-        y: height * 0.52 - cyv * scale,
+        y: horizonY - cyv * scale,
         scale,
         z: czv,
       };
     };
 
-    return { camX, camY, camZ, fx, fy, fz, rx, ry, rz, ux, uy, uz, focal, width, height, project, yaw, pitch };
+    return { camX, camY, camZ, fx, fy, fz, rx, ry, rz, ux, uy, uz, focal, horizonY, width, height, project, yaw, pitch };
   }
 
   private drawSky(width: number, height: number): void {
     const { ctx } = this;
-    const sky = ctx.createLinearGradient(0, 0, 0, height * 0.62);
-    sky.addColorStop(0, '#8fb4d8');
-    sky.addColorStop(0.55, '#c9dced');
-    sky.addColorStop(1, '#dbe6d0');
+    const horizonY = height * 0.40;
+    const sky = ctx.createLinearGradient(0, 0, 0, horizonY + 10);
+    sky.addColorStop(0, '#7eaad6');
+    sky.addColorStop(0.6, '#c7dced');
+    sky.addColorStop(1, '#dbe7d4');
     ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, height * 0.62);
+    ctx.fillRect(0, 0, width, horizonY + 2);
 
-    // distant hills silhouette
-    ctx.fillStyle = '#9aaa8a';
+    // distant hills silhouette near horizon
+    ctx.fillStyle = '#93a784';
     ctx.beginPath();
-    ctx.moveTo(0, height * 0.52);
-    ctx.quadraticCurveTo(width * 0.18, height * 0.42, width * 0.35, height * 0.50);
-    ctx.quadraticCurveTo(width * 0.55, height * 0.40, width * 0.72, height * 0.49);
-    ctx.quadraticCurveTo(width * 0.86, height * 0.44, width, height * 0.50);
-    ctx.lineTo(width, height * 0.62);
-    ctx.lineTo(0, height * 0.62);
+    ctx.moveTo(0, horizonY + 2);
+    ctx.lineTo(0, horizonY - 10);
+    ctx.quadraticCurveTo(width * 0.18, horizonY - 40, width * 0.35, horizonY - 8);
+    ctx.quadraticCurveTo(width * 0.55, horizonY - 42, width * 0.72, horizonY - 10);
+    ctx.quadraticCurveTo(width * 0.86, horizonY - 30, width, horizonY - 6);
+    ctx.lineTo(width, horizonY + 2);
     ctx.closePath();
     ctx.fill();
   }
 
   private drawGround(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, width: number, height: number): void {
-    // Ground as a big projected quad/gradient.
-    const ground = ctx.createLinearGradient(0, height * 0.45, 0, height);
-    ground.addColorStop(0, '#8a9960');
-    ground.addColorStop(0.25, '#74824f');
-    ground.addColorStop(1, '#5e6b42');
+    const horizonY = cam.horizonY ?? height * 0.40;
+    // Ground from horizon down.
+    const ground = ctx.createLinearGradient(0, horizonY, 0, height);
+    ground.addColorStop(0, '#93a06a');
+    ground.addColorStop(0.18, '#768554');
+    ground.addColorStop(0.55, '#657248');
+    ground.addColorStop(1, '#58633f');
     ctx.fillStyle = ground;
-    ctx.fillRect(0, height * 0.45, width, height * 0.55);
+    ctx.fillRect(0, horizonY, width, height - horizonY);
 
-    // subtle perspective bands for depth
-    ctx.globalAlpha = 0.08;
+    // subtle perspective bands for depth (anchored to horizon)
+    ctx.globalAlpha = 0.07;
     for (let i = 0; i < 18; i++) {
       const t = i / 18;
-      const y = height * (0.52 + t * t * 0.48);
+      const y = horizonY + (height - horizonY) * Math.pow(t, 1.7);
       ctx.fillStyle = i % 2 === 0 ? '#dce8c8' : '#2e3a1e';
-      ctx.fillRect(0, y, width, Math.max(1, (1 - t) * 10));
+      ctx.fillRect(0, y, width, Math.max(1, (1 - t) * 9));
     }
     ctx.globalAlpha = 1;
   }

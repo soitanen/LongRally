@@ -838,13 +838,13 @@ export function queryTrack(track: Track, x: number, y: number, hint = -1): Track
 export function surfaceParams(surface: DrivingSurface) {
   switch (surface) {
     case 'tarmac':
-      return { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1, label: '???????' };
+      return { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1, label: 'асфальт' };
     case 'gravel':
-      return { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6, label: '??????' };
+      return { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6, label: 'гравий' };
     case 'grass':
-      return { grip: 0.65, rolling: 4.2, drag: 0.0045, roughness: 1, label: '???????' };
+      return { grip: 0.65, rolling: 4.2, drag: 0.0045, roughness: 1, label: 'обочина' };
     default:
-      return { grip: 0.65, rolling: 9, drag: 0.011, roughness: 1.4, label: '???' };
+      return { grip: 0.65, rolling: 9, drag: 0.011, roughness: 1.4, label: 'лес' };
   }
 }
 
