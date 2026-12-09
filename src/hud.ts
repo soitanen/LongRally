@@ -290,7 +290,7 @@ export class Hud {
     });
   }
 
-  showLoading(text = 'Загрузка спецучастка…'): void {
+  showLoading(text = '???????? ????????????'): void {
     this.overlay.dataset.mode = 'loading';
     this.overlay.innerHTML = `
       <div class="screen loading-screen">

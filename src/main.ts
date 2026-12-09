@@ -383,7 +383,7 @@ function startCountdown(): void {
   countdown = 3;
   countdownLabel = 4;
   hud.setHudVisible(true);
-  hud.showCountdown('?????!', true);
+  hud.showCountdown('3', false);
   audio.countdownTick(false);
   input.endFrame();
 }
