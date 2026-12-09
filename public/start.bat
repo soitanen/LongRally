@@ -3,6 +3,16 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 set PORT=8765
+
+REM Auto-generate cars/manifest.json from folders in cars/ (so a new car = just a new folder).
+where node >nul 2>nul && (
+  node "%~dp0update-cars-manifest.mjs" >nul 2>nul
+) || (
+  where powershell >nul 2>nul && (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update-cars-manifest.ps1" >nul 2>nul
+  )
+)
+
 where py >nul 2>nul && (set PY=py) || (where python >nul 2>nul && (set PY=python) || (set PY=))
 if not "%PY%"=="" (
   echo Long Rally: http://localhost:%PORT%/
