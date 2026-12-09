@@ -31,13 +31,15 @@ import {
   metresPerPixel,
 } from './geo';
 
-type Tool = 'trace' | 'calibrate';
+type Tool = 'trace' | 'calibrate' | 'height' | 'terrain';
 
+interface TerrainPaintPoint { x:number; y:number; z:number; r:number; }
 interface Snapshot {
   points: CustomTrackPoint[];
   scale: number;
   halfWidth: number;
   calibrated: boolean;
+  terrainPaint: TerrainPaintPoint[];
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -100,6 +102,9 @@ const state = {
   hoverPoint: -1,
   hoverSegment: -1,
   dirty: false,
+  terrainPaint: [] as TerrainPaintPoint[],
+  brushRadius: 25,
+  brushStrength: 2,
 };
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
@@ -368,6 +373,23 @@ function segmentDistance(
 
 /* ---------- drawing ---------- */
 
+function drawTerrainPaint(): void {
+  if (!state.terrainPaint.length) return;
+  const c = ctx!;
+  for (const p of state.terrainPaint) {
+    const x = screenX(p.x);
+    const y = screenY(p.y);
+    const r = Math.max(2, p.r * cam.zoom);
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fillStyle = p.z >= 0 ? 'rgba(255,160,80,0.10)' : 'rgba(80,160,255,0.10)';
+    c.fill();
+    c.strokeStyle = p.z >= 0 ? 'rgba(255,160,80,0.35)' : 'rgba(80,160,255,0.35)';
+    c.lineWidth = 1;
+    c.stroke();
+  }
+}
+
 function drawScene(): void {
   const c = ctx!;
   c.clearRect(0, 0, viewW, viewH);
@@ -410,6 +432,7 @@ function drawScene(): void {
   }
   c.restore();
 
+  drawTerrainPaint();
   if (preview) drawRoad(preview);
   drawSkeleton();
   if (preview) drawGates(preview);
@@ -696,10 +719,11 @@ function updateRuler(): void {
 
 function snapshot(): Snapshot {
   return {
-    points: state.points.map((point) => ({ ...point })),
+    points: state.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0 })),
     scale: state.scale,
     halfWidth: state.halfWidth,
     calibrated: state.calibrated,
+    terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
   };
 }
 
@@ -712,10 +736,11 @@ function pushUndo(): void {
 }
 
 function applySnapshot(snap: Snapshot): void {
-  state.points = snap.points.map((point) => ({ ...point }));
+  state.points = snap.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0 }));
   state.scale = snap.scale;
   state.halfWidth = snap.halfWidth;
   state.calibrated = snap.calibrated;
+  state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
   state.selected = null;
   widthInput.value = String(state.halfWidth * 2);
   updateWidthLabel();
@@ -828,6 +853,26 @@ function bindUi(): void {
   byId('btn-fit').addEventListener('click', fitView);
   byId('tool-trace').addEventListener('click', () => setTool('trace'));
   byId('tool-calibrate').addEventListener('click', () => setTool('calibrate'));
+  const th = document.getElementById('tool-height'); if (th) th.addEventListener('click', () => setTool('height'));
+  const tt = document.getElementById('tool-terrain'); if (tt) tt.addEventListener('click', () => setTool('terrain'));
+  const pz = document.getElementById('point-z') as HTMLInputElement | null;
+  const pzv = document.getElementById('point-z-val');
+  if (pz) pz.addEventListener('input', () => {
+    const v = Number(pz.value);
+    if (pzv) pzv.textContent = v.toFixed(1) + ' ?';
+    if (state.selected !== null && state.points[state.selected]) {
+      pushUndo();
+      state.points[state.selected].z = v;
+      state.dirty = true;
+      refreshPreview();
+    }
+  });
+  const br = document.getElementById('brush-r') as HTMLInputElement | null;
+  const brv = document.getElementById('brush-r-val');
+  if (br) br.addEventListener('input', () => { state.brushRadius = Number(br.value); if (brv) brv.textContent = state.brushRadius + ' ?'; });
+  const bs = document.getElementById('brush-s') as HTMLInputElement | null;
+  const bsv = document.getElementById('brush-s-val');
+  if (bs) bs.addEventListener('input', () => { state.brushStrength = Number(bs.value); if (bsv) bsv.textContent = state.brushStrength.toFixed(1) + ' ?'; });
   byId('btn-refresh').addEventListener('click', () => void refreshTracks());
   updateHistoryButtons();
 
@@ -904,6 +949,14 @@ function onPointerDown(event: PointerEvent): void {
   const pos = pointerPosition(event);
 
   if (event.button === 2) {
+    if (state.tool === 'terrain') {
+      if (!insideImage(pos.x, pos.y)) return;
+      pushUndo();
+      state.terrainPaint.push({ x: pos.x, y: pos.y, z: -state.brushStrength, r: state.brushRadius / Math.max(0.001, state.scale) });
+      state.dirty = true;
+      refreshPreview();
+      return;
+    }
     const index = hitPoint(pos.mx, pos.my);
     if (index >= 0) deletePoint(index);
     return;
@@ -922,6 +975,31 @@ function onPointerDown(event: PointerEvent): void {
     if (!insideImage(pos.x, pos.y)) return;
     void calibrationClick(pos.x, pos.y);
     return;
+  }
+
+  if (state.tool === 'terrain') {
+    if (!insideImage(pos.x, pos.y)) return;
+    pushUndo();
+    state.terrainPaint.push({ x: pos.x, y: pos.y, z: state.brushStrength, r: state.brushRadius / Math.max(0.001, state.scale) });
+    state.dirty = true;
+    refreshPreview();
+    return;
+  }
+
+  if (state.tool === 'height') {
+    const index = hitPoint(pos.mx, pos.my);
+    if (index >= 0) {
+      state.selected = index;
+      const p = state.points[index];
+      const pz = document.getElementById('point-z') as HTMLInputElement | null;
+      const pzv = document.getElementById('point-z-val');
+      const z = Number.isFinite(p.z) ? Number(p.z) : 0;
+      if (pz) pz.value = String(z);
+      if (pzv) pzv.textContent = z.toFixed(1) + ' м';
+      updateSurfaceButtons();
+      refreshPreview();
+      return;
+    }
   }
 
   const index = hitPoint(pos.mx, pos.my);
@@ -1058,6 +1136,12 @@ function onKeyDown(event: KeyboardEvent): void {
   }
   if (event.code === 'Digit2') {
     setTool('calibrate');
+  }
+  if (event.code === 'Digit3') {
+    setTool('height');
+  }
+  if (event.code === 'Digit4') {
+    setTool('terrain');
   }
 }
 
@@ -1241,6 +1325,7 @@ async function showBasemap(): Promise<void> {
   state.imageW = 0;
   state.imageH = 0;
   state.points = [];
+  state.terrainPaint = [];
   state.selected = null;
   state.hoverPoint = -1;
   state.hoverSegment = -1;
@@ -1343,7 +1428,8 @@ async function openSaved(id: string): Promise<void> {
     state.id = record.id;
     state.seed = record.seed;
     state.name = record.name;
-    state.points = record.points.map((point) => ({ ...point }));
+    state.points = record.points.map((point) => ({ ...point, z: Number.isFinite((point as any).z) ? Number((point as any).z) : 0 }));
+    state.terrainPaint = ((record as any).terrainPaint ?? []).map((p: any) => ({ x: Number(p.x), y: Number(p.y), z: Number(p.z), r: Number(p.r) }));
     state.scale = record.scale;
     state.halfWidth = record.halfWidth;
     state.geo = record.geo ? { ...record.geo } : null;
@@ -1442,10 +1528,11 @@ async function saveTrack(showToast = true): Promise<boolean> {
     pointCount: state.points.length,
     gravelPct: Math.round((gravel / preview.samples.length) * 100),
     updatedAt: Date.now(),
-    points: state.points.map((point) => ({ ...point })),
+    points: state.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0 })),
     scale: state.scale,
     halfWidth: state.halfWidth,
     geo: state.geo ? { ...state.geo } : null,
+    terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     image: state.imageBlob,
   };
   try {

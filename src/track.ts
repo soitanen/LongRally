@@ -172,6 +172,18 @@ export interface CustomTrackPoint {
   y: number;
   /** Material of the section that starts at this point. */
   surface: SurfaceKind;
+  /** Optional road elevation in metres (editor). */
+  z?: number;
+}
+
+export interface TerrainPaintPoint {
+  /** Position in satellite-image pixels (same space as track points). */
+  x: number;
+  y: number;
+  /** Elevation delta/height in metres. */
+  z: number;
+  /** Brush radius in metres. */
+  r: number;
 }
 
 export interface CustomPathInput {
@@ -431,6 +443,38 @@ export function buildCustomRaw(input: CustomPathInput): RawTrack | null {
     surfaceOf[i] = clean[clamp(denseSeg[cursor], 0, n - 2)].surface;
   }
 
+  // Interpolate road elevation from control points (z in metres).
+  const denseZ: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const z1 = Number.isFinite(clean[i].z) ? Number(clean[i].z) : 0;
+    const z2 = Number.isFinite(clean[i + 1].z) ? Number(clean[i + 1].z) : z1;
+    const p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+    const d01 = Math.max(1e-4, Math.hypot(p1.x - p0.x, p1.y - p0.y) ** 0.5);
+    const d12 = Math.max(1e-4, Math.hypot(p2.x - p1.x, p2.y - p1.y) ** 0.5);
+    const d23 = Math.max(1e-4, Math.hypot(p3.x - p2.x, p3.y - p2.y) ** 0.5);
+    const t0 = 0, t1 = t0 + d01, t2 = t1 + d12, t3 = t2 + d23;
+    const segmentPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const steps = clamp(Math.ceil((segmentPx * scale) / 1.5), 4, 180);
+    for (let j = 0; j < steps; j++) {
+      const tt = j / steps;
+      denseZ.push(z1 + (z2 - z1) * tt);
+    }
+  }
+  denseZ.push(Number.isFinite(clean[n - 1].z) ? Number(clean[n - 1].z) : 0);
+  const pz = new Array<number>(count).fill(0);
+  {
+    let cursorZ = 0;
+    for (let i = 0; i < count; i++) {
+      const target = i === count - 1 ? total : i * step;
+      while (cursorZ < denseX.length - 2 && cumulative[cursorZ + 1] < target) cursorZ++;
+      const span = cumulative[cursorZ + 1] - cumulative[cursorZ];
+      const f = span > 1e-9 ? clamp((target - cumulative[cursorZ]) / span, 0, 1) : 0;
+      const zA = denseZ[cursorZ] ?? 0;
+      const zB = denseZ[cursorZ + 1] ?? zA;
+      pz[i] = zA + (zB - zA) * f;
+    }
+  }
+
   const rawHeadings = new Array<number>(count);
   for (let i = 0; i < count; i++) {
     const a = Math.max(0, i - 1);
@@ -486,7 +530,7 @@ export function buildCustomRaw(input: CustomPathInput): RawTrack | null {
       s: i * step,
       curvature: k,
       surface: surfaceOf[i],
-      z: 0,
+      z: pz[i] ?? 0,
     });
   }
 
@@ -645,7 +689,7 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 
 
-function buildTerrain(raw: RawTrack, seed: number): Terrain {
+function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = []): Terrain {
   const cell = 10; // metres (good balance for ~7km stage)
   const margin = 80;
   const x0 = Math.floor((raw.bbox.x0 - margin) / cell) * cell;
@@ -712,6 +756,24 @@ function buildTerrain(raw: RawTrack, seed: number): Terrain {
       let z = rz * (1 - far * 0.85) + (rz + hills + bumps) * (far * 0.85) + shoulder;
       // Flatten very close to road surface.
       if (d < (raw.samples[0]?.halfWidth ?? 4) + 1.2) z = rz - 0.03;
+
+      // Apply editor paint points (world metres).
+      if (paint.length) {
+        let delta = 0;
+        let wsum = 0;
+        for (let k = 0; k < paint.length; k++) {
+          const p = paint[k];
+          const dxp = x - p.x;
+          const dyp = y - p.y;
+          const rr = p.r;
+          const d2 = dxp * dxp + dyp * dyp;
+          if (d2 > rr * rr) continue;
+          const w = 1 - Math.sqrt(d2) / Math.max(1, rr);
+          delta += p.z * w;
+          wsum += w;
+        }
+        if (wsum > 0) z += delta / Math.max(1, wsum) * clamp(wsum, 0, 1);
+      }
       heights[idx] = z;
     }
   }
@@ -889,7 +951,7 @@ export interface CustomTrackOptions {
 }
 
 /** Fully playable stage from hand-traced points. Throws when the path is unusable. */
-export function generateCustomTrack(input: CustomPathInput, options: CustomTrackOptions): Track {
+export function generateCustomTrack(input: CustomPathInput & { terrainPaint?: Array<{x:number;y:number;z:number;r:number}> }, options: CustomTrackOptions): Track {
   const raw = buildCustomRaw(input);
   if (!raw) throw new Error('custom-track-invalid');
 
@@ -899,7 +961,8 @@ export function generateCustomTrack(input: CustomPathInput, options: CustomTrack
   const length = raw.length;
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
-  const terrain = buildTerrain(raw, seed);
+  const paint = (input.terrainPaint ?? []).map(p => ({ x: p.x * input.scale, y: p.y * input.scale, z: p.z, r: p.r * input.scale }));
+  const terrain = buildTerrain(raw, seed, paint);
 
   return {
     seed,
