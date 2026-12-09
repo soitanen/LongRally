@@ -2,7 +2,7 @@ import { clamp, fbm, makeRng, smoothstep } from './math';
 import type { Camera } from './camera';
 import type { CarState } from './physics';
 import type { DrivingSurface, Prop, Track, TrackQuery, Tree } from './track';
-import { indexAtS, treesInRect } from './track';
+import { indexAtS, terrainHeightAt, treesInRect } from './track';
 
 interface Particle {
   x: number;
@@ -184,26 +184,30 @@ export class Renderer {
 
     const cam = this.makeCameraFrame(camera, width, height, scene);
 
-    // Ground plane (simple textured-feel gradient bands in perspective).
-    this.drawGround(ctx, cam, width, height);
+    // 3D terrain mesh (replaces flat ground).
+    this.drawTerrain3D(ctx, track, cam);
 
     // Road (far -> near)
     this.drawRoad3D(ctx, track, centerIndex, cam);
 
     // Marks on road
-    this.drawMarks3D(ctx, cam);
+    this.drawMarks3D(ctx, cam, track);
 
     // World objects (trees/props) sorted far->near
     this.drawObjects3D(ctx, track, centerIndex, cam);
 
     // Particles
-    this.drawParticles3D(ctx, cam);
+    this.drawParticles3D(ctx, cam, track);
 
     // Ghost car
-    if (ghost) this.drawCar3D(ctx, cam, ghost.x, ghost.y, ghost.heading, car.steer, scene.brake, true, time);
+    if (ghost) {
+      const gz = terrainHeightAt(track.terrain, ghost.x, ghost.y);
+      this.drawCar3D(ctx, cam, ghost.x, ghost.y, gz, ghost.heading, car.steer, scene.brake, true, time);
+    }
 
     // Player car
-    this.drawCar3D(ctx, cam, car.x, car.y, car.heading, car.steer, scene.brake, false, time);
+    const carZ = terrainHeightAt(track.terrain, car.x, car.y);
+    this.drawCar3D(ctx, cam, car.x, car.y, carZ, car.heading, car.steer, scene.brake, false, time);
 
     // Subtle vignette
     const grad = ctx.createRadialGradient(width / 2, height * 0.55, Math.min(width, height) * 0.2, width / 2, height * 0.55, Math.max(width, height) * 0.75);
@@ -326,6 +330,88 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  private drawTerrain3D(ctx: CanvasRenderingContext2D, track: Track, cam: ReturnType<Renderer['makeCameraFrame']>): void {
+    const t = track.terrain;
+    // Project a grid of terrain quads around camera. Step in world metres.
+    const step = t.cell; // 10m
+    const rangeAhead = 260;
+    const rangeBack = 40;
+    const rangeSide = 170;
+    const cos = Math.cos(cam.yaw);
+    const sin = Math.sin(cam.yaw);
+    const cx = cam.camX;
+    const cy = cam.camY;
+    // bounds in local camera-aligned box, then sample world points by iterating world grid in bbox
+    const minX = cx - cos * rangeBack - Math.abs(sin) * rangeSide - cos * 0;
+    // easier: iterate over terrain grid cells within radius bbox around camera
+    const minWx = cx - rangeAhead;
+    const maxWx = cx + rangeAhead;
+    const minWy = cy - rangeAhead;
+    const maxWy = cy + rangeAhead;
+    const c0 = Math.max(0, Math.floor((minWx - t.x0) / t.cell));
+    const c1 = Math.min(t.cols - 2, Math.ceil((maxWx - t.x0) / t.cell));
+    const r0 = Math.max(0, Math.floor((minWy - t.y0) / t.cell));
+    const r1 = Math.min(t.rows - 2, Math.ceil((maxWy - t.y0) / t.cell));
+
+    type Quad = { z: number; p1: Proj; p2: Proj; p3: Proj; p4: Proj; color: string };
+    const quads: Quad[] = [];
+
+    for (let r = r1; r >= r0; r--) {
+      for (let c = c0; c <= c1; c++) {
+        const x = t.x0 + c * step;
+        const y = t.y0 + r * step;
+        // quick reject by distance
+        const dx = (x + step * 0.5) - cx;
+        const dy = (y + step * 0.5) - cy;
+        const dist2 = dx * dx + dy * dy;
+        if (dist2 > (rangeAhead + 30) * (rangeAhead + 30)) continue;
+        // keep mostly in front / around camera
+        const forward = dx * cos + dy * sin;
+        if (forward < -rangeBack) continue;
+
+        const z00 = t.heights[r * t.cols + c];
+        const z10 = t.heights[r * t.cols + (c + 1)];
+        const z01 = t.heights[(r + 1) * t.cols + c];
+        const z11 = t.heights[(r + 1) * t.cols + (c + 1)];
+
+        const p1 = cam.project(x, y, z00);
+        const p2 = cam.project(x + step, y, z10);
+        const p3 = cam.project(x + step, y + step, z11);
+        const p4 = cam.project(x, y + step, z01);
+        if (!p1 || !p2 || !p3 || !p4) continue;
+
+        // backface/degenerate guard
+        const area = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
+        if (Math.abs(area) < 0.2) continue;
+
+        const avgZ = (p1.z + p2.z + p3.z + p4.z) * 0.25;
+        // color by elevation + slope
+        const ez = (z00 + z10 + z01 + z11) * 0.25;
+        const slope = Math.abs(z10 - z00) + Math.abs(z01 - z00);
+        const shade = clamp(0.92 - slope * 0.08 + ez * 0.003, 0.72, 1.08);
+        const g = Math.round(clamp(118 * shade, 55, 165));
+        const rr = Math.round(clamp(96 * shade, 45, 145));
+        const bb = Math.round(clamp(62 * shade, 30, 100));
+        // slight checker to show relief
+        const checker = ((r + c) & 1) === 0 ? 4 : -4;
+        const color = `rgb(${clamp(rr + checker,0,255)},${clamp(g + checker,0,255)},${clamp(bb + checker,0,255)})`;
+        quads.push({ z: avgZ, p1, p2, p3, p4, color });
+      }
+    }
+
+    quads.sort((a, b) => b.z - a.z);
+    for (const q of quads) {
+      ctx.fillStyle = q.color;
+      ctx.beginPath();
+      ctx.moveTo(q.p1.x, q.p1.y);
+      ctx.lineTo(q.p2.x, q.p2.y);
+      ctx.lineTo(q.p3.x, q.p3.y);
+      ctx.lineTo(q.p4.x, q.p4.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
   private drawRoad3D(ctx: CanvasRenderingContext2D, track: Track, centerIndex: number, cam: ReturnType<Renderer['makeCameraFrame']>): void {
     const n = track.samples.length;
     const from = Math.max(0, centerIndex - 60);
@@ -359,7 +445,7 @@ export class Renderer {
       let started = false;
       for (let i = from; i <= to; i++) {
         const s = track.samples[i];
-        const p = cam.project(s.x + s.nx * s.halfWidth * side, s.y + s.ny * s.halfWidth * side, 0.03);
+        const p = cam.project(s.x + s.nx * s.halfWidth * side, s.y + s.ny * s.halfWidth * side, (s.z ?? 0) + 0.03);
         if (!p) { started = false; continue; }
         if (!started) { ctx.moveTo(p.x, p.y); started = true; }
         else ctx.lineTo(p.x, p.y);
@@ -384,10 +470,12 @@ export class Renderer {
     color: string,
     z: number,
   ): void {
-    const p1 = cam.project(a.x + a.nx * wa, a.y + a.ny * wa, z);
-    const p2 = cam.project(b.x + b.nx * wb, b.y + b.ny * wb, z);
-    const p3 = cam.project(b.x - b.nx * wb, b.y - b.ny * wb, z);
-    const p4 = cam.project(a.x - a.nx * wa, a.y - a.ny * wa, z);
+    const za = (a.z ?? 0) + z;
+    const zb = (b.z ?? 0) + z;
+    const p1 = cam.project(a.x + a.nx * wa, a.y + a.ny * wa, za);
+    const p2 = cam.project(b.x + b.nx * wb, b.y + b.ny * wb, zb);
+    const p3 = cam.project(b.x - b.nx * wb, b.y - b.ny * wb, zb);
+    const p4 = cam.project(a.x - a.nx * wa, a.y - a.ny * wa, za);
     if (!p1 || !p2 || !p3 || !p4) return;
     // backface/degenerate guard
     const area = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
@@ -415,10 +503,11 @@ export class Renderer {
     const ly = sm.y + sm.ny * w;
     const rx = sm.x - sm.nx * w;
     const ry = sm.y - sm.ny * w;
-    const lb = cam.project(lx, ly, 0);
-    const lt = cam.project(lx, ly, h);
-    const rb = cam.project(rx, ry, 0);
-    const rt = cam.project(rx, ry, h);
+    const z0 = sm.z ?? 0;
+    const lb = cam.project(lx, ly, z0);
+    const lt = cam.project(lx, ly, z0 + h);
+    const rb = cam.project(rx, ry, z0);
+    const rt = cam.project(rx, ry, z0 + h);
     if (!lb || !lt || !rb || !rt) return;
 
     ctx.strokeStyle = color;
@@ -437,13 +526,13 @@ export class Renderer {
     }
   }
 
-  private drawMarks3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>): void {
+  private drawMarks3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, track: Track): void {
     if (!this.marks.length) return;
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     for (const mark of this.marks) {
-      const a = cam.project(mark.x1, mark.y1, 0.03);
-      const b = cam.project(mark.x2, mark.y2, 0.03);
+      const a = cam.project(mark.x1, mark.y1, terrainHeightAt(track.terrain, mark.x1, mark.y1) + 0.03);
+      const b = cam.project(mark.x2, mark.y2, terrainHeightAt(track.terrain, mark.x2, mark.y2) + 0.03);
       if (!a || !b) continue;
       const alpha = clamp(0.35 * (1 - (a.z / 220)), 0.03, 0.35);
       ctx.strokeStyle = mark.dark ? `rgba(20,20,20,${alpha})` : `rgba(70,55,35,${alpha * 0.8})`;
@@ -467,30 +556,32 @@ export class Renderer {
     const maxY = Math.max(cam.camY, aheadY) + 90;
     treesInRect(track, minX, minY, maxX, maxY, this.treeBuf);
     for (const tree of this.treeBuf) {
-      const p = cam.project(tree.x, tree.y, 0);
+      const tz = terrainHeightAt(track.terrain, tree.x, tree.y);
+      const p = cam.project(tree.x, tree.y, tz);
       if (!p || p.z > 260) continue;
       // only draw if roughly in front/around view
       if (p.x < -120 || p.x > cam.width + 120 || p.y < -200 || p.y > cam.height + 120) continue;
-      items.push({ z: p.z, draw: () => this.drawTree3D(ctx, cam, tree) });
+      items.push({ z: p.z, draw: () => this.drawTree3D(ctx, cam, tree, tz) });
     }
 
     for (const prop of track.props) {
       if (Math.abs(prop.s - carS) > 260) continue;
-      const p = cam.project(prop.x, prop.y, 0);
+      const pz = terrainHeightAt(track.terrain, prop.x, prop.y);
+      const p = cam.project(prop.x, prop.y, pz);
       if (!p || p.z > 260) continue;
-      items.push({ z: p.z, draw: () => this.drawProp3D(ctx, cam, prop) });
+      items.push({ z: p.z, draw: () => this.drawProp3D(ctx, cam, prop, pz) });
     }
 
     items.sort((a, b) => b.z - a.z);
     for (const it of items) it.draw();
   }
 
-  private drawTree3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, tree: Tree): void {
-    const base = cam.project(tree.x, tree.y, 0);
+  private drawTree3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, tree: Tree, z = 0): void {
+    const base = cam.project(tree.x, tree.y, z);
     if (!base) return;
     const h = tree.r * (1.8 + (tree.kind === 1 ? 0.8 : 0.2));
-    const top = cam.project(tree.x, tree.y, h);
-    const mid = cam.project(tree.x, tree.y, h * 0.45);
+    const top = cam.project(tree.x, tree.y, z + h);
+    const mid = cam.project(tree.x, tree.y, z + h * 0.45);
     if (!top || !mid) return;
     const w = Math.max(2, tree.r * base.scale * 0.9);
     const trunkW = Math.max(1, w * 0.18);
@@ -521,12 +612,12 @@ export class Renderer {
     ctx.fill();
   }
 
-  private drawProp3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, prop: Prop): void {
-    const base = cam.project(prop.x, prop.y, 0);
+  private drawProp3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, prop: Prop, z = 0): void {
+    const base = cam.project(prop.x, prop.y, z);
     if (!base) return;
     if (prop.kind === 'rock') {
       const h = prop.size * 0.7;
-      const top = cam.project(prop.x, prop.y, h);
+      const top = cam.project(prop.x, prop.y, z + h);
       if (!top) return;
       const w = Math.max(2, prop.size * base.scale * 0.8);
       ctx.fillStyle = '#8a8478';
@@ -547,7 +638,7 @@ export class Renderer {
       ctx.fill();
     } else if (prop.kind === 'bush') {
       const h = prop.size * 0.8;
-      const top = cam.project(prop.x, prop.y, h);
+      const top = cam.project(prop.x, prop.y, z + h);
       if (!top) return;
       const w = Math.max(2, prop.size * base.scale * 0.9);
       ctx.fillStyle = '#567a3b';
@@ -555,7 +646,7 @@ export class Renderer {
       ctx.ellipse(base.x, (base.y + top.y) * 0.55, w, w * 0.7, 0, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      const top = cam.project(prop.x, prop.y, 1.2);
+      const top = cam.project(prop.x, prop.y, z + 1.2);
       if (!top) return;
       ctx.strokeStyle = '#d9d3bf';
       ctx.lineWidth = Math.max(1, base.scale * 0.06);
@@ -563,9 +654,9 @@ export class Renderer {
     }
   }
 
-  private drawParticles3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>): void {
+  private drawParticles3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, track: Track): void {
     for (const p of this.particles) {
-      const pr = cam.project(p.x, p.y, 0.25);
+      const pr = cam.project(p.x, p.y, terrainHeightAt(track.terrain, p.x, p.y) + 0.25);
       if (!pr) continue;
       const t = clamp(p.life / p.maxLife, 0, 1);
       const size = Math.max(1, p.size * pr.scale * 0.25);
@@ -581,13 +672,14 @@ export class Renderer {
     cam: ReturnType<Renderer['makeCameraFrame']>,
     x: number,
     y: number,
+    z: number,
     heading: number,
     steer: number,
     brake: number,
     ghost: boolean,
     time: number,
   ): void {
-    const base: Vec3 = { x, y, z: 0 };
+    const base: Vec3 = { x, y, z };
     const yaw = heading;
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
@@ -647,10 +739,10 @@ export class Renderer {
 
     // shadow
     if (!ghost) {
-      const s1 = cam.project(x - 1.0, y - 0.8, 0.02);
-      const s2 = cam.project(x + 1.2, y - 0.8, 0.02);
-      const s3 = cam.project(x + 1.2, y + 0.8, 0.02);
-      const s4 = cam.project(x - 1.0, y + 0.8, 0.02);
+      const s1 = cam.project(x - 1.0, y - 0.8, z + 0.02);
+      const s2 = cam.project(x + 1.2, y - 0.8, z + 0.02);
+      const s3 = cam.project(x + 1.2, y + 0.8, z + 0.02);
+      const s4 = cam.project(x - 1.0, y + 0.8, z + 0.02);
       if (s1 && s2 && s3 && s4) {
         ctx.fillStyle = 'rgba(0,0,0,0.22)';
         ctx.beginPath();

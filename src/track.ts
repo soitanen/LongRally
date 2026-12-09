@@ -18,6 +18,8 @@ export interface TrackSample {
   /** Signed curvature, 1/m. Positive turns right on screen. */
   curvature: number;
   surface: SurfaceKind;
+  /** Elevation, metres. */
+  z: number;
 }
 
 export interface PaceNote {
@@ -52,6 +54,18 @@ export interface Prop {
   seed: number;
 }
 
+export interface Terrain {
+  /** World-space min corner (metres). */
+  x0: number;
+  y0: number;
+  /** Cell size in metres. */
+  cell: number;
+  cols: number;
+  rows: number;
+  /** Row-major heights [row * cols + col], metres. */
+  heights: Float32Array;
+}
+
 export interface Track {
   /** The seed the player asked for; stable identity for records and the URL. */
   seed: number;
@@ -70,6 +84,7 @@ export interface Track {
   trees: Tree[];
   treeGrid: Map<string, Tree[]>;
   treeCell: number;
+  terrain: Terrain;
   startS: number;
   finishS: number;
 }
@@ -79,32 +94,32 @@ const TARGET_LENGTH = 6900;
 const ORBIT_RADIUS = 1500;
 
 const NAME_A = [
-  'Медвежий',
-  'Каменный',
-  'Сухой',
-  'Сосновый',
-  'Забытый',
-  'Волчий',
-  'Красный',
-  'Тихий',
-  'Старый',
-  'Лисий',
-  'Гнилой',
-  'Северный',
+  '????????',
+  '????????',
+  '??????',
+  '??????????',
+  '???????',
+  '?????',
+  '??????',
+  '???????',
+  '???????',
+  '?????',
+  '???????',
+  '??????',
 ];
 const NAME_B = [
-  'лог',
-  'брод',
-  'овраг',
-  'гребень',
-  'мост',
-  'тракт',
-  'карьер',
-  'перевал',
-  'бугор',
-  'разлом',
-  'просёлок',
-  'хребет',
+  '???',
+  '???',
+  '???????',
+  '???????',
+  '??????',
+  '?????',
+  '??????',
+  '?????????',
+  '????',
+  '??????',
+  '????????',
+  '?????',
 ];
 
 interface Section {
@@ -251,6 +266,7 @@ function buildPath(seed: number): RawTrack {
       s,
       curvature: k,
       surface: 'gravel',
+      z: 0,
     });
 
     x += dirX * SAMPLE_STEP;
@@ -267,6 +283,31 @@ function buildPath(seed: number): RawTrack {
   if (samples.length > 1) {
     samples[0].curvature = samples[1].curvature;
     samples[samples.length - 1].curvature = samples[samples.length - 2].curvature;
+  }
+
+  // Procedural elevation profile (metres): rolling hills, slope-limited.
+  const zPhase = randRange(rng, 0, TAU);
+  const zPhase2 = randRange(rng, 0, TAU);
+  let z = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const ss = samples[i].s;
+    const target =
+      Math.sin(ss * 0.0018 + zPhase) * 14 +
+      Math.sin(ss * 0.0042 + zPhase2) * 5 +
+      Math.sin(ss * 0.0007 + zPhase * 0.4) * 18;
+    const dz = clamp(target - z, -1.0, 1.0);
+    z += dz * 0.12;
+    samples[i].z = z;
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 1; i < samples.length - 1; i++) {
+      samples[i].z = (samples[i - 1].z + samples[i].z * 2 + samples[i + 1].z) / 4;
+    }
+  }
+  for (let i = 0; i < samples.length; i++) {
+    const d = Math.min(samples[i].s, s - samples[i].s);
+    const k = clamp(d / 90, 0, 1);
+    samples[i].z = samples[i].z * (0.2 + 0.8 * k);
   }
 
   // Alternate gravel and tarmac sections.
@@ -467,6 +508,7 @@ export function buildCustomRaw(input: CustomPathInput): RawTrack | null {
       s: i * step,
       curvature: k,
       surface: surfaceOf[i],
+      z: 0,
     });
   }
 
@@ -623,6 +665,117 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
   return grid;
 }
 
+
+
+function buildTerrain(raw: RawTrack, seed: number): Terrain {
+  const cell = 10; // metres (good balance for ~7km stage)
+  const margin = 80;
+  const x0 = Math.floor((raw.bbox.x0 - margin) / cell) * cell;
+  const y0 = Math.floor((raw.bbox.y0 - margin) / cell) * cell;
+  const x1 = Math.ceil((raw.bbox.x1 + margin) / cell) * cell;
+  const y1 = Math.ceil((raw.bbox.y1 + margin) / cell) * cell;
+  const cols = Math.max(2, Math.round((x1 - x0) / cell) + 1);
+  const rows = Math.max(2, Math.round((y1 - y0) / cell) + 1);
+  const heights = new Float32Array(cols * rows);
+
+  // Distance to road + nearest road Z, filled by splatting samples.
+  const dist = new Float32Array(cols * rows);
+  const roadZ = new Float32Array(cols * rows);
+  dist.fill(1e9);
+  for (let i = 0; i < raw.samples.length; i++) {
+    const sm = raw.samples[i];
+    const c0 = Math.floor((sm.x - x0) / cell);
+    const r0 = Math.floor((sm.y - y0) / cell);
+    const rad = 4; // cells
+    for (let rr = r0 - rad; rr <= r0 + rad; rr++) {
+      for (let cc = c0 - rad; cc <= c0 + rad; cc++) {
+        if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+        const wx = x0 + cc * cell;
+        const wy = y0 + rr * cell;
+        const d = Math.hypot(wx - sm.x, wy - sm.y);
+        const idx = rr * cols + cc;
+        if (d < dist[idx]) { dist[idx] = d; roadZ[idx] = sm.z; }
+      }
+    }
+  }
+  // Fill any untouched cells with nearest-ish fallback (scan coarse).
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (dist[idx] < 1e8) continue;
+      let best = Infinity;
+      let bz = 0;
+      const wx = x0 + c * cell;
+      const wy = y0 + r * cell;
+      for (let i = 0; i < raw.samples.length; i += 8) {
+        const sm = raw.samples[i];
+        const d = (wx - sm.x) * (wx - sm.x) + (wy - sm.y) * (wy - sm.y);
+        if (d < best) { best = d; bz = sm.z; }
+      }
+      dist[idx] = Math.sqrt(best);
+      roadZ[idx] = bz;
+    }
+  }
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = x0 + c * cell;
+      const y = y0 + r * cell;
+      const idx = r * cols + c;
+      const rz = roadZ[idx];
+      const d = dist[idx];
+      // Base rolling hills.
+      const hills = (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18;
+      const bumps = (fbm(x / 70, y / 70, seed + 1337, 3) - 0.5) * 4;
+      const far = clamp((d - 10) / 140, 0, 1);
+      const near = 1 - far;
+      // Slight ditch near road edge.
+      const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
+      let z = rz * (1 - far * 0.85) + (rz + hills + bumps) * (far * 0.85) + shoulder;
+      // Flatten very close to road surface.
+      if (d < (raw.samples[0]?.halfWidth ?? 4) + 1.2) z = rz - 0.03;
+      heights[idx] = z;
+    }
+  }
+
+  // Smooth a bit (keeps road corridor stable because it's already flat).
+  const out = new Float32Array(heights);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let r = 1; r < rows - 1; r++) {
+      for (let c = 1; c < cols - 1; c++) {
+        const i = r * cols + c;
+        // don't over-smooth very near road
+        if (dist[i] < 6) { out[i] = heights[i]; continue; }
+        out[i] = (heights[i] * 2 + heights[i - 1] + heights[i + 1] + heights[i - cols] + heights[i + cols]) / 6;
+      }
+    }
+    out[0]=heights[0];
+    heights.set(out);
+  }
+
+  return { x0, y0, cell, cols, rows, heights };
+}
+
+export function terrainHeightAt(terrain: Terrain, x: number, y: number): number {
+  const { x0, y0, cell, cols, rows, heights } = terrain;
+  const fx = (x - x0) / cell;
+  const fy = (y - y0) / cell;
+  const c0 = Math.floor(fx);
+  const r0 = Math.floor(fy);
+  const tx = clamp(fx - c0, 0, 1);
+  const ty = clamp(fy - r0, 0, 1);
+  const c1 = clamp(c0 + 1, 0, cols - 1);
+  const r1 = clamp(r0 + 1, 0, rows - 1);
+  const cc0 = clamp(c0, 0, cols - 1);
+  const rr0 = clamp(r0, 0, rows - 1);
+  const i00 = heights[rr0*cols+cc0];
+  const i10 = heights[rr0*cols+c1];
+  const i01 = heights[r1*cols+cc0];
+  const i11 = heights[r1*cols+c1];
+  const a = i00 + (i10-i00)*tx;
+  const b = i01 + (i11-i01)*tx;
+  return a + (b-a)*ty;
+}
 function generateTrees(raw: RawTrack, seed: number): Tree[] {
   const rng = makeRng(seed ^ 0x9e3779b9);
   const { samples, bbox } = raw;
@@ -727,6 +880,7 @@ export function generateTrack(seed: number): Track {
   const treeCell = 64;
   const name = `${pick(rng, NAME_A)} ${pick(rng, NAME_B)}`;
   const length = raw.length;
+  const terrain = buildTerrain(raw, usedSeed);
 
   return {
     seed: seed >>> 0,
@@ -742,6 +896,7 @@ export function generateTrack(seed: number): Track {
     trees,
     treeGrid: buildTreeGrid(trees, treeCell),
     treeCell,
+    terrain,
     startS: 10,
     finishS: length - 14,
   };
@@ -766,12 +921,13 @@ export function generateCustomTrack(input: CustomPathInput, options: CustomTrack
   const length = raw.length;
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
+  const terrain = buildTerrain(raw, seed);
 
   return {
     seed,
     genSeed: seed,
     customId: options.customId,
-    name: options.name.trim() || 'Моя трасса',
+    name: options.name.trim() || '??? ??????',
     samples: raw.samples,
     length,
     bbox: raw.bbox,
@@ -782,6 +938,7 @@ export function generateCustomTrack(input: CustomPathInput, options: CustomTrack
     trees,
     treeGrid: buildTreeGrid(trees, treeCell),
     treeCell,
+    terrain,
     startS,
     finishS,
   };
