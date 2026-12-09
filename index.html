@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#1a2114" />
-    <title>Long Rally — спецучасток на время</title>
+    <title>Long Rally ? ??????????? ?? ?????</title>
   </head>
   <body>
     <canvas id="world"></canvas>
@@ -13,8 +13,8 @@
       <div class="hud-top">
         <div class="hud-left">
           <div class="stage-chip">
-            <span class="stage-tag">СУ 1</span>
-            <span id="stage-name" class="stage-name">—</span>
+            <span class="stage-tag">?? 1</span>
+            <span id="stage-name" class="stage-name">?</span>
             <span id="stage-seed" class="stage-seed">#0</span>
           </div>
           <div class="progress-wrap">
@@ -24,14 +24,14 @@
               <span class="cp-tick" style="left: 66.666%"></span>
             </div>
             <div class="progress-meta">
-              <span id="progress-dist">0.0 / 0.0 км</span>
-              <span id="cp-status">КП 0/2</span>
+              <span id="progress-dist">0.0 / 0.0 ??</span>
+              <span id="cp-status">?? 0/2</span>
             </div>
           </div>
         </div>
 
         <div class="time-panel">
-          <div class="time-label">ВРЕМЯ СУ</div>
+          <div class="time-label">????? ??</div>
           <div id="stage-time" class="stage-time">0:00.00</div>
           <div id="delta" class="delta"></div>
         </div>
@@ -39,10 +39,10 @@
 
       <div class="hud-map">
         <canvas id="minimap" width="600" height="400"></canvas>
-        <div class="map-label"><span id="cp-label">КП 0/2</span></div>
+        <div class="map-label"><span id="cp-label">?? 0/2</span></div>
       </div>
 
-            <div class="hud-note">
+      <div class="hud-note">
         <div class="note-chev right" id="note-chev"></div>
         <div class="note-body">
           <div class="note-line">
@@ -56,37 +56,37 @@
 
       <div class="hud-grip">
         <div class="grip-head">
-          <span class="grip-title">ПЕРЕГРУЗКА</span>
+          <span class="grip-title">??????????</span>
           <span id="grip-total" class="grip-total">0.00 g</span>
         </div>
         <canvas id="grip-circle" width="240" height="240"></canvas>
         <div class="grip-foot">
-          <span id="grip-coef">μ = 0.74</span>
-          <span id="grip-surface">Гравий</span>
+          <span id="grip-coef">? = 0.74</span>
+          <span id="grip-surface">??????</span>
         </div>
       </div>
 
-            <div class="hud-tacho">
+      <div class="hud-tacho">
         <canvas id="tacho" width="320" height="320"></canvas>
         <div class="tacho-readout">
-          <div class="tacho-gear-row"><span class="tacho-gear-label">ПЕРЕДАЧА</span> <span id="gear-big" class="tacho-gear">1</span></div>
-          <div class="tacho-rpm-row"><span id="tacho-rpm" class="tacho-rpm">850</span> <span class="tacho-unit">об/мин</span></div>
+          <div class="tacho-gear-row"><span class="tacho-gear-label">????????</span> <span id="gear-big" class="tacho-gear">1</span></div>
+          <div class="tacho-rpm-row"><span id="tacho-rpm" class="tacho-rpm">850</span> <span class="tacho-unit">??/???</span></div>
         </div>
       </div>
 
       <div class="hud-speed">
-        <div class="speed-value"><span id="speed">0</span><span class="speed-unit">км/ч</span></div>
+        <div class="speed-value"><span id="speed">0</span><span class="speed-unit">??/?</span></div>
         <div class="speed-meta">
           <span id="gear" class="gear">1</span>
-          <span id="car-name" class="car-name">ВАЗ-21053</span>
-          <span id="surface" class="surface">гравий</span>
+          <span id="car-name" class="car-name">???-21053</span>
+          <span id="surface" class="surface">??????</span>
         </div>
       </div>
 
       <div class="hud-help">
-        <kbd>W</kbd><kbd>S</kbd> газ / тормоз · <kbd>A</kbd><kbd>D</kbd> руль ·
-        <kbd>Space</kbd> ручник · <kbd>C</kbd> на трассу · <kbd>R</kbd> заново ·
-        <kbd>Esc</kbd> пауза · <kbd>M</kbd> звук
+        <kbd>W</kbd><kbd>S</kbd> ??? / ?????? ? <kbd>A</kbd><kbd>D</kbd> ???? ?
+        <kbd>Space</kbd> ?????? ? <kbd>C</kbd> ?? ?????? ? <kbd>R</kbd> ??????? ?
+        <kbd>Esc</kbd> ????? ? <kbd>M</kbd> ????
       </div>
 
       <div id="toast" class="toast"></div>

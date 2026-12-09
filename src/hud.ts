@@ -21,6 +21,8 @@ export interface HudUpdate {
   cameraZoom: number;
   /** Camera direction (movement/track), radians. Used to orient minimap. */
   viewHeading: number;
+  /** Active car redline for tacho coloring. */
+  redlineRpm: number;
 }
 
 export interface ResultsData {
@@ -32,11 +34,20 @@ export interface ResultsData {
   penalties: number;
 }
 
+export interface MenuCarOption {
+  id: string;
+  label: string;
+}
+
 export interface MenuOptions {
   /** Stages saved from the editor, newest first. */
   customTracks: CustomTrackMeta[];
   /** Highlighted custom stage, when the player is looking at one. */
   customSelectedId: string | null;
+  /** Selectable cars. */
+  cars: MenuCarOption[];
+  /** Currently selected car id. */
+  selectedCarId: string;
 }
 
 const MAP_W = 600;
@@ -59,6 +70,7 @@ export class Hud {
   private toastTimer = 0;
   private deltaTimer = 0;
   private readonly els: Record<string, HTMLElement>;
+  private redlineRpm = 6000;
 
   readonly overlay: HTMLDivElement;
   readonly hud: HTMLDivElement;
@@ -141,6 +153,7 @@ export class Hud {
     if (gearBig) gearBig.textContent = gearLabel;
     this.els.surface.textContent = info.surfaceLabel;
     this.els.surface.classList.toggle('offroad', info.offRoad);
+    this.redlineRpm = info.redlineRpm || this.redlineRpm;
     const rpm = Math.max(0, info.car.rpm);
     const trpm = document.getElementById('tacho-rpm');
     if (trpm) trpm.textContent = String(Math.round(rpm));
@@ -150,11 +163,11 @@ export class Hud {
     if (track) {
       const pct = Math.max(0, Math.min(100, (info.s / track.length) * 100));
       this.els.progressFill.style.width = `${pct.toFixed(2)}%`;
-      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} км`;
+      this.els.progressDist.textContent = `${(Math.min(info.s, track.length) / 1000).toFixed(1)} / ${(track.length / 1000).toFixed(1)} ??`;
     }
 
     if (this.cpDone !== info.cpDone) this.cpDone = info.cpDone;
-    const cpText = info.cpTotal > 0 ? `КП ${this.cpDone}/${info.cpTotal}` : 'КП нет';
+    const cpText = info.cpTotal > 0 ? `?? ${this.cpDone}/${info.cpTotal}` : '?? ???';
     if (this.els.cpStatus.textContent !== cpText) this.els.cpStatus.textContent = cpText;
     if (this.els.cpLabel.textContent !== cpText) this.els.cpLabel.textContent = cpText;
 
@@ -206,8 +219,16 @@ export class Hud {
             <div><b>${gravelPct}%</b><span>\u0433\u0440\u0430\u0432\u0438\u0439</span></div>
             <div><b>${tarmacPct}%</b><span>\u0430\u0441\u0444\u0430\u043b\u044c\u0442</span></div>
           </div>
-          <div class="best-line">
-            ${best ? `\u041b\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f: <b>${formatTime(best.time)}</b> \u2014 \u043f\u0440\u0438\u0437\u0440\u0430\u043a \u043d\u0430 \u0442\u0440\u0430\u0441\u0441\u0435` : '\u041b\u0443\u0447\u0448\u0435\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438 \u0435\u0449\u0451 \u043d\u0435\u0442'}
+                    <div class="best-line">
+            ${best ? `?????? ?????: <b>${formatTime(best.time)}</b> ? ??????? ?? ??????` : '??????? ??????? ??? ???'}
+          </div>
+        </div>
+        <div class="car-select">
+          <div class="tracks-head"><span>\\u0410\\u0432\\u0442\\u043e\\u043c\\u043e\\u0431\\u0438\\u043b\\u044c</span></div>
+          <div class="car-row">
+            ${options.cars.map((car) => `
+              <button class="car-pick${car.id === options.selectedCarId ? ' active' : ''}" type="button" data-car="${escapeHtml(car.id)}">${escapeHtml(car.label)}</button>
+            `).join('')}
           </div>
         </div>
         <div class="custom-tracks">
@@ -257,6 +278,14 @@ export class Hud {
         const id = button.dataset.deleteTrack;
         button.blur();
         if (id) this.overlay.dispatchEvent(new CustomEvent('deletetrack', { detail: id }));
+      });
+    });
+    this.overlay.querySelectorAll<HTMLButtonElement>('[data-car]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const id = button.dataset.car;
+        button.blur();
+        if (id) this.overlay.dispatchEvent(new CustomEvent('pickcar', { detail: id }));
       });
     });
   }
@@ -567,6 +596,7 @@ export class Hud {
     ctx.clearRect(0, 0, W, H);
 
     const maxRpm = 8000;
+    const redFrom = clamp(this.redlineRpm, 5000, 7900);
     const startA = Math.PI * 0.78; // left-bottom
     const endA = Math.PI * 2.22;   // right-bottom (sweep 1.44*pi)
     const sweep = endA - startA;
@@ -580,9 +610,9 @@ export class Hud {
     ctx.lineCap = 'butt';
     ctx.stroke();
 
-    // red zone 6000-8000
+    // red zone
     ctx.beginPath();
-    ctx.arc(cx, cy, r + 2, rpmToA(6000), rpmToA(8000));
+    ctx.arc(cx, cy, r + 2, rpmToA(redFrom), rpmToA(8000));
     ctx.strokeStyle = 'rgba(255,70,50,0.35)';
     ctx.lineWidth = 14;
     ctx.stroke();
@@ -596,12 +626,12 @@ export class Hud {
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
       ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
-      ctx.strokeStyle = v >= 6000 ? '#ff6b57' : (major ? 'rgba(243,235,217,0.85)' : 'rgba(243,235,217,0.35)');
+      ctx.strokeStyle = v >= redFrom ? '#ff6b57' : (major ? 'rgba(243,235,217,0.85)' : 'rgba(243,235,217,0.35)');
       ctx.lineWidth = major ? 2.5 : 1.2;
       ctx.stroke();
       if (major) {
         const lr = r - 30;
-        ctx.fillStyle = v >= 6000 ? '#ff7a66' : 'rgba(243,235,217,0.85)';
+        ctx.fillStyle = v >= redFrom ? '#ff7a66' : 'rgba(243,235,217,0.85)';
         ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -620,7 +650,7 @@ export class Hud {
     // trail arc
     ctx.beginPath();
     ctx.arc(cx, cy, r - 4, startA, needleA);
-    ctx.strokeStyle = rpm > 6000 ? '#ff6b57' : '#ff9a4a';
+    ctx.strokeStyle = rpm > redFrom ? '#ff6b57' : '#ff9a4a';
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
     ctx.stroke();
@@ -631,7 +661,7 @@ export class Hud {
     ctx.beginPath();
     ctx.moveTo(-18, 0);
     ctx.lineTo(r - 6, 0);
-    ctx.strokeStyle = rpm > 6000 ? '#ff6b57' : '#ffbe76';
+    ctx.strokeStyle = rpm > redFrom ? '#ff6b57' : '#ffbe76';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.stroke();

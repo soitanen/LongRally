@@ -67,9 +67,14 @@ export interface CarSpec {
   handbrakeStiffness: number;
 }
 
+export interface CarDef {
+  id: string;
+  label: string;
+  spec: CarSpec;
+}
+
 /**
  * ???-21053 (Lada 1500). 1.45L carb (2105), 4-speed gearbox.
- * Sources: common factory specs. Kept as a spec so other cars can be added later.
  */
 export const VAZ_21053: CarSpec = {
   name: '???-21053',
@@ -78,14 +83,13 @@ export const VAZ_21053: CarSpec = {
   frontAxle: 1.13,
   rearAxle: 1.294,
   maxSteer: 0.62,
-  // 4-speed gearbox (common for 21053)
   gears: [3.753, 2.303, 1.493, 1.0],
   finalDrive: 4.1,
   reverseRatio: 3.867,
   tireRadius: 0.308, // ~175/70R13
   idleRpm: 850,
   redlineRpm: 6000,
-  // 2105 engine: 71 hp (52 kW) @ 5600 rpm, 103.5 Nm @ 3400 rpm
+  // 2105: 71 hp @ 5600 rpm, 103.5 Nm @ 3400 rpm
   torqueCurve: [
     [800, 62],
     [1200, 78],
@@ -113,46 +117,167 @@ export const VAZ_21053: CarSpec = {
   handbrakeStiffness: 0.55,
 };
 
-/** Active car spec. Later this becomes selectable. */
-export const CAR_SPEC: CarSpec = VAZ_21053;
+/**
+ * Lada Kalina Rally (forged 1.6L NA), 160 hp, FWD, close-ratio 5-speed.
+ */
+export const LADA_KALINA_RALLY: CarSpec = {
+  name: 'Lada Kalina Rally',
+  mass: 1080,
+  wheelbase: 2.47,
+  frontAxle: 1.15,
+  rearAxle: 1.32,
+  maxSteer: 0.64,
+  gears: [3.17, 2.10, 1.48, 1.13, 0.89],
+  finalDrive: 4.3,
+  reverseRatio: 3.53,
+  tireRadius: 0.305, // 195/50R15 rally
+  idleRpm: 900,
+  redlineRpm: 7800,
+  // 160 hp @ 7200 rpm, ~165 Nm @ 5600 rpm (high-rev NA 1600)
+  torqueCurve: [
+    [900, 85],
+    [1500, 110],
+    [2500, 128],
+    [3500, 140],
+    [4500, 152],
+    [5600, 165],
+    [6500, 162],
+    [7200, 156],
+    [7600, 146],
+    [8000, 125],
+  ],
+  engineBraking: [
+    [900, 12],
+    [2500, 22],
+    [4000, 30],
+    [6000, 40],
+    [7800, 50],
+  ],
+  efficiency: 0.9,
+  brakeForce: 15500,
+  cornerStiffnessFront: 16.2,
+  cornerStiffnessRear: 14.8,
+  handbrakeGrip: 0.44,
+  handbrakeStiffness: 0.58,
+};
+
+/**
+ * Mitsubishi Lancer Evolution X, 2.0 turbo, ~295 hp, AWD, 5-speed.
+ */
+export const MITSUBISHI_EVO_X: CarSpec = {
+  name: 'Mitsubishi Lancer Evo X',
+  mass: 1540,
+  wheelbase: 2.65,
+  frontAxle: 1.30,
+  rearAxle: 1.35,
+  maxSteer: 0.60,
+  gears: [2.785, 1.950, 1.444, 1.096, 0.761],
+  finalDrive: 4.687,
+  reverseRatio: 2.993,
+  tireRadius: 0.326, // 245/40R18
+  idleRpm: 800,
+  redlineRpm: 7200,
+  // 4B11T: 295 hp @ 6500 rpm, 366 Nm @ 3500 rpm (broad turbo plateau)
+  torqueCurve: [
+    [800, 120],
+    [1500, 220],
+    [2200, 300],
+    [3000, 350],
+    [3500, 366],
+    [4500, 360],
+    [5500, 345],
+    [6500, 320],
+    [7000, 295],
+    [7400, 260],
+  ],
+  engineBraking: [
+    [800, 14],
+    [2000, 24],
+    [3500, 34],
+    [5500, 46],
+    [7200, 56],
+  ],
+  efficiency: 0.9,
+  brakeForce: 19000,
+  // AWD: higher overall grip and more neutral balance.
+  cornerStiffnessFront: 17.5,
+  cornerStiffnessRear: 17.0,
+  handbrakeGrip: 0.50,
+  handbrakeStiffness: 0.62,
+};
+
+export const CAR_DEFS: CarDef[] = [
+  { id: 'vaz-21053', label: '???-21053', spec: VAZ_21053 },
+  { id: 'lada-kalina-rally', label: 'Lada Kalina Rally 1600', spec: LADA_KALINA_RALLY },
+  { id: 'mitsubishi-evo-x', label: 'Mitsubishi Lancer Evo X', spec: MITSUBISHI_EVO_X },
+];
+
+export const DEFAULT_CAR_ID = 'vaz-21053';
+
+export function getCarDef(id: string): CarDef {
+  return CAR_DEFS.find((c) => c.id === id) ?? CAR_DEFS[0];
+}
+
+let activeCarId = DEFAULT_CAR_ID;
+let activeSpec: CarSpec = VAZ_21053;
+
+export function getActiveCarId(): string {
+  return activeCarId;
+}
+
+export function getActiveCarSpec(): CarSpec {
+  return activeSpec;
+}
+
+export function setActiveCar(id: string): CarDef {
+  const def = getCarDef(id);
+  activeCarId = def.id;
+  activeSpec = def.spec;
+  CAR_SPEC = def.spec;
+  return def;
+}
+
+/** Active car spec (mutable via setActiveCar). */
+export let CAR_SPEC: CarSpec = VAZ_21053;
 
 // Back-compat export name used by other modules.
 export const CAR = {
-  mass: CAR_SPEC.mass,
-  wheelbase: CAR_SPEC.wheelbase,
-  frontAxle: CAR_SPEC.frontAxle,
-  rearAxle: CAR_SPEC.rearAxle,
-  maxSteer: CAR_SPEC.maxSteer,
-  // legacy fields (unused by new physics but kept harmlessly)
+  mass: VAZ_21053.mass,
+  wheelbase: VAZ_21053.wheelbase,
+  frontAxle: VAZ_21053.frontAxle,
+  rearAxle: VAZ_21053.rearAxle,
+  maxSteer: VAZ_21053.maxSteer,
   power: 52000,
   maxDriveForce: 6000,
   topSpeed: 42,
-  brakeForce: CAR_SPEC.brakeForce,
+  brakeForce: VAZ_21053.brakeForce,
   reverseForce: 4500,
   reverseTopSpeed: 8,
-  cornerStiffnessFront: CAR_SPEC.cornerStiffnessFront,
-  cornerStiffnessRear: CAR_SPEC.cornerStiffnessRear,
-  handbrakeGrip: CAR_SPEC.handbrakeGrip,
-  handbrakeStiffness: CAR_SPEC.handbrakeStiffness,
+  cornerStiffnessFront: VAZ_21053.cornerStiffnessFront,
+  cornerStiffnessRear: VAZ_21053.cornerStiffnessRear,
+  handbrakeGrip: VAZ_21053.handbrakeGrip,
+  handbrakeStiffness: VAZ_21053.handbrakeStiffness,
 };
 
 export function createCar(x: number, y: number, heading: number): CarState {
+  const spec = activeSpec;
   return {
     x, y, heading,
     vx: 0, vy: 0, yawRate: 0,
     steer: 0, slip: 0, slide: 0,
     gLong: 0, gLat: 0,
-    rpm: CAR_SPEC.idleRpm,
+    rpm: spec.idleRpm,
     gear: 1,
   };
 }
 
 export function resetCar(car: CarState, x: number, y: number, heading: number): void {
+  const spec = activeSpec;
   car.x = x; car.y = y; car.heading = heading;
   car.vx = 0; car.vy = 0; car.yawRate = 0;
   car.steer = 0; car.slip = 0; car.slide = 0;
   car.gLong = 0; car.gLat = 0;
-  car.rpm = CAR_SPEC.idleRpm;
+  car.rpm = spec.idleRpm;
   car.gear = 1;
 }
 
@@ -164,7 +289,8 @@ export function simulateCar(car: CarState, input: CarInput, surface: SurfaceGrip
   dt = Math.min(dt, 0.1);
   const steps = Math.min(12, Math.max(1, Math.ceil(dt / MAX_SUBSTEP)));
   const h = dt / steps;
-  for (let i = 0; i < steps; i++) step(car, input, surface, h, CAR_SPEC);
+  const spec = activeSpec;
+  for (let i = 0; i < steps; i++) step(car, input, surface, h, spec);
 }
 
 function lerpCurve(curve: [number, number][], x: number): number {
@@ -388,7 +514,7 @@ export function speedKmh(car: CarState): number {
 
 /** Pseudo gearbox used for HUD and engine sound. Kept for compatibility. */
 export function gearAndRpm(car: CarState): { gear: number; rpm: number } {
-  const spec = CAR_SPEC;
+  const spec = activeSpec;
   const rpmNorm = clamp((car.rpm - spec.idleRpm) / Math.max(1, spec.redlineRpm - spec.idleRpm), 0, 1);
   return { gear: car.gear < 0 ? 0 : car.gear, rpm: 0.2 + rpmNorm * 0.8 };
 }

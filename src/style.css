@@ -752,6 +752,35 @@ kbd {
   color: var(--accent-2);
 }
 
+.car-select {
+  margin-top: 10px;
+}
+.car-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.car-pick {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(243, 235, 217, 0.16);
+  background: rgba(255,255,255,0.03);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.car-pick:hover {
+  color: var(--ink);
+  border-color: rgba(243, 235, 217, 0.32);
+  background: rgba(255,255,255,0.06);
+}
+.car-pick.active {
+  color: var(--accent);
+  border-color: rgba(255, 154, 74, 0.55);
+  background: rgba(255, 154, 74, 0.1);
+}
+
 .tracks-row {
   display: flex;
   gap: 7px;

@@ -4,7 +4,18 @@ import { createCamera, setViewportHeight, snapCamera, updateCamera } from './cam
 import { Hud } from './hud';
 import { Input } from './input';
 import { clamp, lerp, wrapAngle } from './math';
-import { createCar, gearAndRpm, resetCar, simulateCar, speedOf, type CarInput } from './physics';
+import {
+  CAR_DEFS,
+  createCar,
+  gearAndRpm,
+  getActiveCarId,
+  getCarDef,
+  resetCar,
+  setActiveCar,
+  simulateCar,
+  speedOf,
+  type CarInput,
+} from './physics';
 import { Renderer } from './render';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
 import {
@@ -76,6 +87,21 @@ const initialSeed = parseSeed(params.get('seed')) ?? randomSeed();
 const initialTrackId = params.get('track');
 let customMetas: CustomTrackMeta[] = [];
 const bundledTrackIds = new Set<string>();
+
+const CAR_KEY = 'longrally.car.v1';
+function loadSelectedCarId(): string {
+  try { return localStorage.getItem(CAR_KEY) || ''; } catch { return ''; }
+}
+function saveSelectedCarId(id: string): void {
+  try { localStorage.setItem(CAR_KEY, id); } catch { /* ignore */ }
+}
+function applyCarSelection(id: string): void {
+  const def = setActiveCar(id);
+  saveSelectedCarId(def.id);
+  const el = document.getElementById('car-name');
+  if (el) el.textContent = def.spec.name;
+}
+applyCarSelection(loadSelectedCarId());
 
 boot();
 
@@ -228,6 +254,8 @@ function showMenuNow(): void {
   hud.showMenu(track, best, {
     customTracks: customMetas,
     customSelectedId: track.customId ?? null,
+    cars: CAR_DEFS.map((c) => ({ id: c.id, label: c.label })),
+    selectedCarId: getActiveCarId(),
   });
   hud.setHudVisible(false);
 }
@@ -533,12 +561,12 @@ function collideTrees(): void {
 }
 
 function hudInfo(gear: number) {
-  if (!track || !query) {
+    if (!track || !query) {
     return {
       car,
       s: 0,
       time: elapsed,
-      surfaceLabel: '—',
+      surfaceLabel: '\u0433\u0440\u0430\u0432\u0438\u0439',
       grip: 1,
       offRoad: false,
       gear,
@@ -548,6 +576,7 @@ function hudInfo(gear: number) {
       finishS: track?.finishS ?? 0,
       cameraZoom: camera.zoom,
       viewHeading: camera.viewHeading,
+      redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
     };
   }
   const params = surfaceParams(surface.surface);
@@ -565,6 +594,7 @@ function hudInfo(gear: number) {
     finishS: track.finishS,
     cameraZoom: camera.zoom,
     viewHeading: camera.viewHeading,
+    redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
   };
 }
 
@@ -692,6 +722,14 @@ hud.overlay.addEventListener('deletetrack', (event) => {
 hud.overlay.addEventListener('importtrackfile', (event) => {
   const file = (event as CustomEvent<File>).detail;
   if (file) void importTrackFile(file);
+});
+
+hud.overlay.addEventListener('pickcar', (event) => {
+  const id = (event as CustomEvent<string>).detail;
+  if (!id || id === getActiveCarId()) return;
+  applyCarSelection(id);
+  resetRun();
+  showMenuNow();
 });
 
 document.addEventListener('visibilitychange', () => {
