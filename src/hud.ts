@@ -189,13 +189,13 @@ export class Hud {
               <div class="track-chip${meta.id === options.customSelectedId ? ' active' : ''}">
                 <button class="track-pick" type="button" data-track="${escapeHtml(meta.id)}" title="Открыть «${escapeHtml(meta.name)}»">
                   <b>${escapeHtml(meta.name)}</b>
-                  <span>${(meta.length / 1000).toFixed(2)} км · ${meta.gravelPct}% гр.</span>
+                  <span>${(meta.length / 1000).toFixed(2)} км · ${meta.gravelPct}% гравия</span>
                 </button>
                 <button class="track-del" type="button" data-delete-track="${escapeHtml(meta.id)}" title="Удалить">✕</button>
               </div>`,
           )
           .join('')
-      : '<div class="tracks-empty">Своих трасс пока нет — соберите первую в редакторе.</div>';
+      : '<div class="tracks-empty">Своих трасс пока нет — соберите свою в редакторе.</div>';
 
     this.overlay.innerHTML = `
       <div class="screen menu-screen">
@@ -219,12 +219,12 @@ export class Hud {
             <div><b>${gravelPct}%</b><span>гравий</span></div>
             <div><b>${tarmacPct}%</b><span>асфальт</span></div>
           </div>
-                              <div class="best-line">
+          <div class="best-line">
             ${best ? `Лучшее время: <b>${formatTime(best.time)}</b> — призрак на трассе` : 'Лучшего времени ещё нет'}
           </div>
         </div>
         <div class="car-select">
-          <div class="tracks-head"><span>\А\в\т\о\м\о\б\и\л\ь</span></div>
+          <div class="tracks-head"><span>Автомобиль</span></div>
           <div class="car-row">
             ${options.cars.map((car) => `
               <button class="car-pick${car.id === options.selectedCarId ? ' active' : ''}" type="button" data-car="${escapeHtml(car.id)}">${escapeHtml(car.label)}</button>
@@ -247,11 +247,11 @@ export class Hud {
           ${ctrl('Ручник', ['Space'])}
           ${ctrl('На трассу (+5 с)', ['C'])}
           ${ctrl('Рестарт', ['R'])}
-          ${ctrl('Пауза', ['Esc'])}
+          ${ctrl('Пауза / меню', ['Esc', 'Tab'])}
           ${ctrl('Звук', ['M'])}
         </div>
         <div class="start-hint pulse">Нажмите <kbd>Enter</kbd> или кликните, чтобы выйти на старт</div>
-        <div class="menu-foot">${custom ? `Своя трасса · ${track.customId}` : `Сгенерированный маршрут · ?seed=${track.seed}`} · лучший результат сохраняется в браузере</div>
+        <div class="menu-foot">${custom ? `Своя трасса · ${track.customId}` : `Сгенерированный маршрут · seed=${track.seed}`} · лучший результат сохраняется в браузере</div>
       </div>
     `;
 
@@ -304,25 +304,38 @@ export class Hud {
     this.overlay.dataset.mode = 'countdown';
     this.overlay.innerHTML = `
       <div class="screen countdown-screen">
-        <div class="countdown-label">${go ? 'СТАРТ' : 'ПРИГОТОВЬТЕСЬ'}</div>
+        <div class=\"countdown-label\">${go ? '?????' : '?????????????'}</div>
         <div class="countdown-num${go ? ' go' : ''}">${label}</div>
       </div>
     `;
   }
 
-  showPause(time: number): void {
+      showPause(time: number): void {
     this.overlay.dataset.mode = 'pause';
     this.overlay.innerHTML = `
       <div class="screen card-screen">
         <div class="kicker">ЗАЕЗД ОСТАНОВЛЕН</div>
         <h2>ПАУЗА</h2>
         <div class="sub">Время: ${formatTime(time)}</div>
-        <div class="result-actions"><kbd>Esc</kbd> продолжить · <kbd>R</kbd> начать заново</div>
+        <div class="result-actions">
+          <button class="primary" id="btn-resume" type="button">Продолжить (Esc)</button>
+          <button id="btn-restart-pause" type="button">Заново (R)</button>
+          <button id="btn-menu-pause" type="button">В меню (Tab)</button>
+        </div>
       </div>
     `;
+    this.overlay.querySelector('#btn-resume')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('resume'));
+    });
+    this.overlay.querySelector('#btn-restart-pause')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('restart'));
+    });
+    this.overlay.querySelector('#btn-menu-pause')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('menu'));
+    });
   }
 
-  showResults(data: ResultsData): void {
+    showResults(data: ResultsData): void {
     const { track, time, splits, compare, isBest, penalties } = data;
     this.overlay.dataset.mode = 'results';
     const diff = compare ? time - compare.time : null;
@@ -334,47 +347,61 @@ export class Hud {
           ? `${formatDelta(diff)} к лучшему времени`
           : `${formatDelta(diff)} к лучшему времени`;
 
-    const rows: string[] = [];
-    splits.forEach((split, i) => {
-      const prev = compare?.splits[i];
-      const delta = prev !== undefined ? split - prev : null;
-      rows.push(`
-        <tr>
-          <td>КП ${i + 1}</td>
-          <td>${formatTime(split)}</td>
-          <td class="delta-cell ${delta === null ? '' : delta <= 0 ? 'good-text' : 'bad-text'}">
-            ${delta === null ? '' : formatDelta(delta)}
-          </td>
-        </tr>
-      `);
-    });
-    const finishDelta = compare ? time - compare.time : null;
-    rows.push(`
-      <tr>
-        <td>Финиш</td>
-        <td>${formatTime(time)}</td>
-        <td class="delta-cell ${finishDelta === null ? '' : finishDelta <= 0 ? 'good-text' : 'bad-text'}">
-          ${finishDelta === null ? '' : formatDelta(finishDelta)}
-        </td>
-      </tr>
-    `);
+    const rows = track.checkpoints
+      .map((cp, i) => {
+        const t = splits[i];
+        const ref = compare?.splits[i];
+        const d = t !== undefined && ref !== undefined ? t - ref : null;
+        const cls = d === null ? '' : d <= 0 ? 'good' : 'bad';
+        return `
+          <tr>
+            <td>КП ${i + 1}</td>
+            <td>${t === undefined ? '—' : formatTime(t)}</td>
+            <td class="${cls}">${d === null ? '—' : formatDelta(d)}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const penaltyRow = penalties
+      ? `<div class="penalty">Штраф: +${penalties.toFixed(1)} с (возврат на трассу)</div>`
+      : '';
 
     this.overlay.innerHTML = `
-      <div class="screen card-screen">
+      <div class="screen card-screen results-screen">
         <div class="kicker">${track.customId ? 'СВОЯ ТРАССА' : 'СУ 1'} · ${escapeHtml(track.name)}</div>
         <h2>ФИНИШ</h2>
-        <div class="result-time">${formatTime(time)}</div>
-        <div class="result-diff ${diffClass}">${diffText}</div>
-        <table class="splits">${rows.join('')}</table>
-        <div class="result-note">
-          ${isBest ? 'Новый лучший результат — призрак сохранён.' : compare ? `Лучшее время: ${formatTime(compare.time)}` : ''}
-          ${penalties > 0 ? ` · штраф ${penalties} с` : ''}
-        </div>
+        <div class="finish-time ${isBest ? 'best' : ''}">${formatTime(time)}</div>
+        <div class="finish-diff ${diffClass}">${diffText}</div>
+        ${penaltyRow}
+        <table class="splits">
+          <thead><tr><th></th><th>время</th><th>дельта</th></tr></thead>
+          <tbody>
+            ${rows}
+            <tr class="finish-row">
+              <td>Финиш</td>
+              <td>${formatTime(time)}</td>
+              <td class="${diffClass}">${diff === null ? '—' : formatDelta(diff)}</td>
+            </tr>
+          </tbody>
+        </table>
         <div class="result-actions">
-          <kbd>R</kbd> ещё раз · <kbd>N</kbd> новый спецучасток · <kbd>Enter</kbd> в меню
+          <button class="primary" id="btn-restart" type="button">Ещё раз (R)</button>
+          <button id="btn-menu" type="button">В меню (Tab)</button>
+          ${!track.customId ? `<button id="btn-new" type="button">Новый СУ (N)</button>` : ''}
         </div>
+        <div class="best-note">${isBest ? 'Новый лучший результат — призрак сохранён.' : compare ? `Лучшее время: ${formatTime(compare.time)}` : ''}</div>
       </div>
     `;
+
+    this.overlay.querySelector('#btn-restart')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('restart'));
+    });
+    this.overlay.querySelector('#btn-menu')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('menu'));
+    });
+    this.overlay.querySelector('#btn-new')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('newstage'));
+    });
   }
 
   hideOverlay(): void {

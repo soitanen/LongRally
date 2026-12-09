@@ -1,0 +1,12 @@
+{
+  "bodyColor": "#2f7fd8",
+  "cabinColor": "#9fd3f2",
+  "darkColor": "#1f2a33",
+  "length": 3.9,
+  "width": 1.67,
+  "height": 1.42,
+  "wheelRadius": 0.3,
+  "wheelWidth": 0.22,
+  "wheelBase": 2.47,
+  "rideHeight": 0.2
+}

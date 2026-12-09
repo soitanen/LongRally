@@ -1,0 +1,7 @@
+{
+  "cars": [
+    "vaz-21053/car.json",
+    "lada-kalina-rally/car.json",
+    "mitsubishi-evo-x/car.json"
+  ]
+}

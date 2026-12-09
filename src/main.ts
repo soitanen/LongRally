@@ -106,7 +106,7 @@ applyCarSelection(loadSelectedCarId());
 boot();
 
 async function boot(): Promise<void> {
-  hud.showLoading('Подготовка спецучастка…');
+  hud.showLoading('Загрузка спецучастка…');
   await refreshCustomMetas();
   if (initialTrackId) {
     if (await loadCustomStage(initialTrackId, true)) return;
@@ -387,7 +387,7 @@ function recoverToTrack(auto: boolean): void {
   }
   elapsed += 5;
   penalties += 5;
-  hud.showToast(auto ? 'Вылет с трассы и возврат: +5 с' : 'Возврат на трассу: +5 с', 'warn');
+  hud.showToast(auto ? 'Вылет с трассы — возврат: +5 с' : 'Возврат на трассу: +5 с', 'warn');
   audio.penalty();
 }
 
@@ -629,19 +629,22 @@ function handleKeys(): void {
     if (input.wasPressed('Escape')) pause();
     else if (input.wasPressed('KeyR')) startCountdown();
     else if (input.wasPressed('KeyC')) recoverToTrack(false);
+    else if (input.wasPressed('Tab')) { pause(); showMenuNow(); }
     return;
   }
 
   if (phase === 'paused') {
     if (input.wasPressed('Escape') || input.wasPressed('Enter')) resume();
     else if (input.wasPressed('KeyR')) startCountdown();
+    else if (input.wasPressed('KeyN')) newStage();
+    else if (input.wasPressed('Tab')) showMenuNow();
     return;
   }
 
   if (phase === 'finished') {
     if (input.wasPressed('KeyR')) startCountdown();
     else if (input.wasPressed('KeyN')) newStage();
-    else if (input.wasPressed('Enter') || input.wasPressed('Escape')) {
+    else if (input.wasPressed('Enter') || input.wasPressed('Escape') || input.wasPressed('Tab')) {
       if (!track) return;
       showMenuNow();
     }
@@ -697,7 +700,8 @@ requestAnimationFrame(frame);
 
 window.addEventListener('pointerdown', (event) => {
   const target = event.target as HTMLElement | null;
-  if (target?.closest('.custom-tracks')) return;
+  // Let UI controls handle their own clicks (car picker, track list, buttons/links).
+  if (target?.closest('.custom-tracks, .car-select, button, a, input, label, select')) return;
   audio.ensure();
   if (phase === 'menu') {
     startCountdown();
@@ -730,6 +734,19 @@ hud.overlay.addEventListener('pickcar', (event) => {
   applyCarSelection(id);
   resetRun();
   showMenuNow();
+});
+
+hud.overlay.addEventListener('restart', () => {
+  startCountdown();
+});
+hud.overlay.addEventListener('menu', () => {
+  if (track) showMenuNow();
+});
+hud.overlay.addEventListener('resume', () => {
+  resume();
+});
+hud.overlay.addEventListener('newstage', () => {
+  newStage();
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -765,7 +782,7 @@ async function removeCustomTrack(id: string): Promise<void> {
   const isBundled = bundledTrackIds.has(id);
   const ok = window.confirm(
     isBundled
-      ? `Убрать «${meta.name}» из списка? (Файл в папке tracks/ останется.)`
+      ? `Убрать «${meta.name}» из списка (файл в папке tracks/ останется).`
       : `Удалить «${meta.name}»? Это действие нельзя отменить.`,
   );
   if (!ok) return;
