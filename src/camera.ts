@@ -5,6 +5,8 @@ export interface Camera {
   /** Focus point on ground (world). */
   x: number;
   y: number;
+  /** Focus ground elevation (metres). */
+  z: number;
   /** Legacy 2D zoom kept for HUD/minimap compatibility (pixels per metre). */
   zoom: number;
   baseZoom: number;
@@ -22,7 +24,7 @@ export interface Camera {
 
 export function createCamera(x: number, y: number, baseZoom: number): Camera {
   return {
-    x, y,
+    x, y, z: 0,
     zoom: baseZoom,
     baseZoom,
     shake: 0,
@@ -56,7 +58,7 @@ export function desiredViewHeading(car: CarState): number {
   return Math.atan2(car.vy, car.vx);
 }
 
-export function updateCamera(camera: Camera, car: CarState, speed: number, dt: number): void {
+export function updateCamera(camera: Camera, car: CarState, speed: number, dt: number, focusZ = 0): void {
   // Chase camera follows direction of movement (so slip is visible).
   const target = desiredViewHeading(car);
   const diff = normalizeAngle(target - camera.viewHeading);
@@ -70,6 +72,7 @@ export function updateCamera(camera: Camera, car: CarState, speed: number, dt: n
   camera.lookAhead = damp(camera.lookAhead, 7 + look, 3, dt);
   camera.x = damp(camera.x, car.x + cos * look * 0.6, 5.5, dt);
   camera.y = damp(camera.y, car.y + sin * look * 0.6, 5.5, dt);
+  camera.z = damp(camera.z, focusZ, 6, dt);
 
   // Slight speed effects (kept subtle for prototype).
   camera.distance = damp(camera.distance, 15.5 + clamp(speed * 0.06, 0, 3.5), 2.0, dt);
@@ -83,9 +86,10 @@ export function updateCamera(camera: Camera, car: CarState, speed: number, dt: n
   camera.shake = damp(camera.shake, clamp(speed / 38, 0, 1), 6, dt);
 }
 
-export function snapCamera(camera: Camera, x: number, y: number, heading = 0): void {
+export function snapCamera(camera: Camera, x: number, y: number, heading = 0, z = 0): void {
   camera.x = x;
   camera.y = y;
+  camera.z = z;
   camera.viewHeading = heading;
   camera.lookAhead = 10;
 }

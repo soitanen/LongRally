@@ -4,6 +4,8 @@ import { createCamera, setViewportHeight, snapCamera, updateCamera } from './cam
 import { Hud } from './hud';
 import { Input } from './input';
 import { clamp, lerp, wrapAngle } from './math';
+// terrain height helper
+
 import {
   CAR_DEFS,
   createCar,
@@ -28,6 +30,7 @@ import {
   queryTrack,
   surfaceAt,
   surfaceParams,
+  terrainHeightAt,
   treesInRect,
   type SurfaceInfo,
   type Track,
@@ -189,7 +192,7 @@ applyCarSelection(loadSelectedCarId());
 boot();
 
 async function boot(): Promise<void> {
-  hud.showLoading('Загрузка спецучастка…');
+  hud.showLoading('???????? ????????????');
   await loadCarCatalog();
   await refreshCustomMetas();
   if (initialTrackId) {
@@ -299,7 +302,7 @@ function loadStage(seed: number, returnToMenu: boolean): void {
 
 async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boolean> {
   phase = 'loading';
-  hud.showLoading('Загрузка своей трассы…');
+  hud.showLoading('???????? ????? ???????');
   hud.setHudVisible(false);
   try {
     const record = bundledRecords.get(id) ?? await loadCustomTrack(id);
@@ -364,7 +367,8 @@ function resetRun(): void {
   goTimer = 0;
   countdown = 0;
   controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
-  snapCamera(camera, car.x, car.y, car.heading);
+  const focusZ = track ? terrainHeightAt(track.terrain, car.x, car.y) : 0;
+  snapCamera(camera, car.x, car.y, car.heading, focusZ);
   camera.zoom = camera.baseZoom;
   renderer.resetEffects();
   hud.resetRun();
@@ -379,7 +383,7 @@ function startCountdown(): void {
   countdown = 3;
   countdownLabel = 4;
   hud.setHudVisible(true);
-  hud.showCountdown('СТАРТ!', true);
+  hud.showCountdown('?????!', true);
   audio.countdownTick(false);
   input.endFrame();
 }
@@ -391,7 +395,7 @@ function startRunning(): void {
   goTimer = 0.85;
   recording = [];
   recordTimer = 0.12;
-  hud.showCountdown('СТАРТ!', true);
+  hud.showCountdown('?????!', true);
   audio.countdownTick(true);
   hud.clearSplitInfo();
 }
@@ -466,12 +470,12 @@ function recoverToTrack(auto: boolean): void {
   hud.clearSplitInfo();
   if (!started) {
     // Before the start line the clock has not begun, so there is nothing to penalise.
-    hud.showToast('Возврат на трассу');
+    hud.showToast('??????? ?? ??????');
     return;
   }
   elapsed += 5;
   penalties += 5;
-  hud.showToast(auto ? 'Вылет с трассы — возврат: +5 с' : 'Возврат на трассу: +5 с', 'warn');
+  hud.showToast(auto ? '????? ? ?????? ? ???????: +5 ?' : '??????? ?? ??????: +5 ?', 'warn');
   audio.penalty();
 }
 
@@ -479,7 +483,7 @@ function newStage(): void {
   const seed = randomSeed();
   phase = 'loading';
   hud.setHudVisible(false);
-  hud.showLoading('Генерация нового спецучастка…');
+  hud.showLoading('????????? ?????? ????????????');
   renderer.resetEffects();
   window.setTimeout(() => loadStage(seed, true), 60);
 }
@@ -500,7 +504,7 @@ function update(dt: number): void {
       const label = Math.ceil(countdown);
       if (label !== countdownLabel) {
         countdownLabel = label;
-        hud.showCountdown('3', false);
+        hud.showCountdown(String(label), false);
         audio.countdownTick(false);
       }
     } else {
@@ -548,7 +552,8 @@ function update(dt: number): void {
         }
       }
 
-      updateCamera(camera, car, speedOf(car), dt);
+      const carZ = terrainHeightAt(track.terrain, car.x, car.y);
+      updateCamera(camera, car, speedOf(car), dt, carZ);
       audio.update(audioParams(false));
       const gear = gearAndRpm(car).gear;
       hud.update(hudInfo(gear));
@@ -570,7 +575,7 @@ function checkCheckpoints(): void {
   if (query && query.s >= track.checkpoints[nextCp]) {
     splits.push(round(elapsed, 2));
     const bestSplit = best?.splits[nextCp];
-    hud.showSplitInfo(`КП${nextCp + 1}`, elapsed, bestSplit !== undefined ? elapsed - bestSplit : null);
+    hud.showSplitInfo(`?? ${nextCp + 1}`, elapsed, bestSplit !== undefined ? elapsed - bestSplit : null);
     audio.checkpoint();
     if (bestSplit !== undefined && elapsed <= bestSplit) audio.splitGain();
     else if (bestSplit !== undefined) audio.splitLoss();
@@ -639,7 +644,7 @@ function collideTrees(): void {
     if (speedOf(car) > 4 && thudCooldown <= 0) {
       thudCooldown = 0.5;
       audio.beep(90, 0.12, 0.1, 'square');
-      hud.showToast('Удар!', 'warn');
+      hud.showToast('????!', 'warn');
     }
   }
 }
@@ -698,7 +703,7 @@ function audioParams(paused: boolean) {
 function handleKeys(): void {
   if (input.wasPressed('KeyM')) {
     const muted = audio.toggleMute();
-    hud.showToast(muted ? 'Звук выключен' : 'Звук включён');
+    hud.showToast(muted ? '???? ????????' : '???? ???????');
   }
 
   if (phase === 'menu') {

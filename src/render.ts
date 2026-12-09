@@ -228,14 +228,15 @@ export class Renderer {
     const shakeX = Math.sin(scene.time * 41.3) * shakeAmp * 0.3;
     const shakeY = Math.cos(scene.time * 37.1) * shakeAmp * 0.3;
 
+    const focusZ = camera.z ?? 0;
     const camX = camera.x - cosY * camera.distance + shakeX;
     const camY = camera.y - sinY * camera.distance + shakeY;
-    const camZ = camera.height;
+    const camZ = focusZ + camera.height;
 
     // Look target slightly ahead of focus point on ground.
     const targetX = camera.x + cosY * camera.lookAhead;
     const targetY = camera.y + sinY * camera.lookAhead;
-    const targetZ = 0.8;
+    const targetZ = focusZ + 0.8;
 
     // Basis (forward points from camera to target).
     let fx = targetX - camX;
