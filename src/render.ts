@@ -46,14 +46,13 @@ export interface RenderScene {
   time: number;
 }
 
-const DETAIL_TILE_M = 56;
+interface Vec3 { x: number; y: number; z: number; }
+interface Proj { x: number; y: number; scale: number; z: number; }
 
 export class Renderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private track: Track | null = null;
-  private terrain: HTMLCanvasElement | null = null;
-  private detailTile: HTMLCanvasElement | null = null;
   private treeBuf: Tree[] = [];
   private particles: Particle[] = [];
   private marks: Mark[] = [];
@@ -74,8 +73,6 @@ export class Renderer {
 
   setTrack(track: Track): void {
     this.track = track;
-    this.terrain = buildTerrain(track);
-    this.detailTile = buildDetailTile(track.genSeed);
     this.marks.length = 0;
     this.particles.length = 0;
     this.lastWheels = null;
@@ -183,487 +180,545 @@ export class Renderer {
     if (!track) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#5c6b3f';
-    ctx.fillRect(0, 0, width, height);
+    this.drawSky(width, height);
 
-    const zoom = camera.zoom;
-    const shakeAmp = camera.shake * (scene.onRoad ? 0.12 : 0.5);
-    const shakeX = Math.sin(time * 41.3) * shakeAmp + Math.sin(time * 23.7) * shakeAmp * 0.5;
-    const shakeY = Math.cos(time * 37.1) * shakeAmp + Math.cos(time * 19.3) * shakeAmp * 0.5;
+    const cam = this.makeCameraFrame(camera, width, height, scene);
 
-    // Car is anchored near the bottom of the screen; world rotates so the
-    // direction of movement (track) always points UP on screen. The car symbol
-    // keeps its own heading, so in a slide it visibly rotates (slip angle).
-    const anchorX = width / 2;
-    const anchorY = height * 0.72;
+    // Ground plane (simple textured-feel gradient bands in perspective).
+    this.drawGround(ctx, cam, width, height);
 
-    ctx.save();
-    ctx.translate(anchorX, anchorY);
-    ctx.scale(zoom, zoom);
-    ctx.rotate(-camera.viewHeading - Math.PI / 2);
-    ctx.translate(-camera.x + shakeX, -camera.y + shakeY);
+    // Road (far -> near)
+    this.drawRoad3D(ctx, track, centerIndex, cam);
 
-    // With camera rotation we need bounds that cover the whole screen.
-    const halfDiag = Math.hypot(width, height) / (2 * zoom);
-    const viewX0 = camera.x - halfDiag - 4;
-    const viewY0 = camera.y - halfDiag - 4;
-    const viewX1 = camera.x + halfDiag + 4;
-    const viewY1 = camera.y + halfDiag + 4;
+    // Marks on road
+    this.drawMarks3D(ctx, cam);
 
-    this.drawTerrain(viewX0, viewY0, viewX1, viewY1);
-    this.drawTrees(viewX0, viewY0, viewX1, viewY1);
-    this.drawProps(track, centerIndex, viewX0, viewY0, viewX1, viewY1);
-    this.drawRoad(track, centerIndex);
-    this.drawMarks(viewX0, viewY0, viewX1, viewY1);
-    this.drawParticles();
-    if (ghost) this.drawCarPose(ghost.x, ghost.y, ghost.heading, car.steer, scene.brake, true);
-    this.drawCarPose(car.x, car.y, car.heading, car.steer, scene.brake, false);
-    this.drawGates(track, centerIndex);
+    // World objects (trees/props) sorted far->near
+    this.drawObjects3D(ctx, track, centerIndex, cam);
 
-    ctx.restore();
+    // Particles
+    this.drawParticles3D(ctx, cam);
 
-    // Soft vignette.
-    const grad = ctx.createRadialGradient(
-      width / 2,
-      height / 2,
-      Math.min(width, height) * 0.32,
-      width / 2,
-      height / 2,
-      Math.max(width, height) * 0.72,
-    );
+    // Ghost car
+    if (ghost) this.drawCar3D(ctx, cam, ghost.x, ghost.y, ghost.heading, car.steer, scene.brake, true, time);
+
+    // Player car
+    this.drawCar3D(ctx, cam, car.x, car.y, car.heading, car.steer, scene.brake, false, time);
+
+    // Subtle vignette
+    const grad = ctx.createRadialGradient(width / 2, height * 0.55, Math.min(width, height) * 0.2, width / 2, height * 0.55, Math.max(width, height) * 0.75);
     grad.addColorStop(0, 'rgba(10,14,8,0)');
-    grad.addColorStop(1, 'rgba(8,11,7,0.34)');
+    grad.addColorStop(1, 'rgba(8,11,7,0.28)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   }
 
-  private drawTerrain(x0: number, y0: number, x1: number, y1: number): void {
-    const { ctx } = this;
-    const track = this.track!;
-    if (this.terrain) {
-      const b = track.bbox;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(this.terrain, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
-    }
+  private makeCameraFrame(camera: Camera, width: number, height: number, scene: RenderScene) {
+    const yaw = camera.viewHeading;
+    const pitch = camera.pitch;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
 
-    if (!this.detailTile) return;
-    const size = DETAIL_TILE_M;
-    const sx = Math.floor(x0 / size) * size;
-    const sy = Math.floor(y0 / size) * size;
-    ctx.globalAlpha = 0.5;
-    for (let y = sy; y < y1; y += size) {
-      for (let x = sx; x < x1; x += size) {
-        ctx.drawImage(this.detailTile, x, y, size, size);
-      }
+    // Camera position behind focus point.
+    const shakeAmp = camera.shake * (scene.onRoad ? 0.08 : 0.35);
+    const shakeX = Math.sin(scene.time * 41.3) * shakeAmp * 0.3;
+    const shakeY = Math.cos(scene.time * 37.1) * shakeAmp * 0.3;
+
+    const camX = camera.x - cosY * camera.distance + shakeX;
+    const camY = camera.y - sinY * camera.distance + shakeY;
+    const camZ = camera.height;
+
+    // Look target slightly ahead of focus point on ground.
+    const targetX = camera.x + cosY * camera.lookAhead;
+    const targetY = camera.y + sinY * camera.lookAhead;
+    const targetZ = 0.8;
+
+    // Basis (forward points from camera to target).
+    let fx = targetX - camX;
+    let fy = targetY - camY;
+    let fz = targetZ - camZ;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+
+    // Right vector on ground plane perpendicular to forward yaw.
+    let rx = -sinY;
+    let ry = cosY;
+    let rz = 0;
+    // Re-orthonormalize right against forward.
+    const rdot = rx * fx + ry * fy + rz * fz;
+    rx -= fx * rdot; ry -= fy * rdot; rz -= fz * rdot;
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    rx /= rl; ry /= rl; rz /= rl;
+
+    // Up = right x forward
+    let ux = ry * fz - rz * fy;
+    let uy = rz * fx - rx * fz;
+    let uz = rx * fy - ry * fx;
+    const ul = Math.hypot(ux, uy, uz) || 1;
+    ux /= ul; uy /= ul; uz /= ul;
+
+    const focal = Math.min(width, height) * 0.95;
+
+    const project = (wx: number, wy: number, wz: number): Proj | null => {
+      const dx = wx - camX;
+      const dy = wy - camY;
+      const dz = wz - camZ;
+      // camera space
+      const cxv = dx * rx + dy * ry + dz * rz;
+      const cyv = dx * ux + dy * uy + dz * uz;
+      const czv = dx * fx + dy * fy + dz * fz;
+      if (czv <= 0.5) return null;
+      const scale = focal / czv;
+      return {
+        x: width * 0.5 + cxv * scale,
+        y: height * 0.52 - cyv * scale,
+        scale,
+        z: czv,
+      };
+    };
+
+    return { camX, camY, camZ, fx, fy, fz, rx, ry, rz, ux, uy, uz, focal, width, height, project, yaw, pitch };
+  }
+
+  private drawSky(width: number, height: number): void {
+    const { ctx } = this;
+    const sky = ctx.createLinearGradient(0, 0, 0, height * 0.62);
+    sky.addColorStop(0, '#8fb4d8');
+    sky.addColorStop(0.55, '#c9dced');
+    sky.addColorStop(1, '#dbe6d0');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, width, height * 0.62);
+
+    // distant hills silhouette
+    ctx.fillStyle = '#9aaa8a';
+    ctx.beginPath();
+    ctx.moveTo(0, height * 0.52);
+    ctx.quadraticCurveTo(width * 0.18, height * 0.42, width * 0.35, height * 0.50);
+    ctx.quadraticCurveTo(width * 0.55, height * 0.40, width * 0.72, height * 0.49);
+    ctx.quadraticCurveTo(width * 0.86, height * 0.44, width, height * 0.50);
+    ctx.lineTo(width, height * 0.62);
+    ctx.lineTo(0, height * 0.62);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawGround(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, width: number, height: number): void {
+    // Ground as a big projected quad/gradient.
+    const ground = ctx.createLinearGradient(0, height * 0.45, 0, height);
+    ground.addColorStop(0, '#8a9960');
+    ground.addColorStop(0.25, '#74824f');
+    ground.addColorStop(1, '#5e6b42');
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, height * 0.45, width, height * 0.55);
+
+    // subtle perspective bands for depth
+    ctx.globalAlpha = 0.08;
+    for (let i = 0; i < 18; i++) {
+      const t = i / 18;
+      const y = height * (0.52 + t * t * 0.48);
+      ctx.fillStyle = i % 2 === 0 ? '#dce8c8' : '#2e3a1e';
+      ctx.fillRect(0, y, width, Math.max(1, (1 - t) * 10));
     }
     ctx.globalAlpha = 1;
   }
 
-  private drawTrees(x0: number, y0: number, x1: number, y1: number): void {
-    const { ctx } = this;
-    const track = this.track!;
-    treesInRect(track, x0, y0, x1, y1, this.treeBuf);
-
-    // Shadows first so canopies overlap them nicely.
-    ctx.fillStyle = 'rgba(20,28,15,0.24)';
-    for (const tree of this.treeBuf) {
-      ctx.beginPath();
-      ctx.ellipse(tree.x + 2.1, tree.y + 2.7, tree.r * 1.02, tree.r * 0.82, 0.35, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    for (const tree of this.treeBuf) {
-      const deciduous = tree.kind === 0;
-      const r = Math.round(deciduous ? 48 + tree.tone * 38 : 34 + tree.tone * 22);
-      const g = Math.round(deciduous ? 82 + tree.tone * 42 : 66 + tree.tone * 30);
-      const b = Math.round(deciduous ? 44 + tree.tone * 18 : 44 + tree.tone * 12);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.beginPath();
-      ctx.arc(tree.x, tree.y, tree.r, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = `rgba(${r + 34},${g + 40},${b + 18},0.55)`;
-      ctx.beginPath();
-      ctx.arc(tree.x - tree.r * 0.28, tree.y - tree.r * 0.3, tree.r * 0.55, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  private drawProps(track: Track, centerIndex: number, x0: number, y0: number, x1: number, y1: number): void {
-    const { ctx } = this;
-    const carS = track.samples[centerIndex]?.s ?? 0;
-    for (const prop of track.props) {
-      if (Math.abs(prop.s - carS) > 340) continue;
-      if (prop.x < x0 || prop.x > x1 || prop.y < y0 || prop.y > y1) continue;
-      this.drawProp(prop);
-    }
-  }
-
-  private drawProp(prop: Prop): void {
-    const { ctx } = this;
-    if (prop.kind === 'rock') {
-      const rng = makeRng(Math.floor(prop.seed * 1e9));
-      ctx.fillStyle = 'rgba(20,26,18,0.25)';
-      ctx.beginPath();
-      ctx.ellipse(prop.x + 0.4, prop.y + 0.5, prop.size * 0.9, prop.size * 0.6, 0.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      const sides = 6;
-      for (let i = 0; i < sides; i++) {
-        const a = (i / sides) * Math.PI * 2;
-        const r = prop.size * (0.7 + rng() * 0.5);
-        const px = prop.x + Math.cos(a) * r;
-        const py = prop.y + Math.sin(a) * r * 0.8;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fillStyle = '#8f8a7e';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(50,48,42,0.6)';
-      ctx.lineWidth = 0.08;
-      ctx.stroke();
-      return;
-    }
-    if (prop.kind === 'bush') {
-      const r = prop.size * 1.1;
-      ctx.fillStyle = 'rgba(22,30,16,0.22)';
-      ctx.beginPath();
-      ctx.ellipse(prop.x + 0.35, prop.y + 0.45, r, r * 0.8, 0.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#4d6c33';
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
-        ctx.arc(prop.x + (i - 1) * r * 0.6, prop.y + (i === 1 ? -r * 0.25 : 0), r * (0.7 + i * 0.12), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = 'rgba(128,158,84,0.5)';
-      ctx.beginPath();
-      ctx.arc(prop.x - r * 0.35, prop.y - r * 0.4, r * 0.45, 0, Math.PI * 2);
-      ctx.fill();
-      return;
-    }
-    // Marker pole.
-    ctx.fillStyle = '#e5e1d4';
-    ctx.beginPath();
-    ctx.arc(prop.x, prop.y, 0.34, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#c94a34';
-    ctx.beginPath();
-    ctx.arc(prop.x, prop.y, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  private drawRoad(track: Track, centerIndex: number): void {
-    const { ctx } = this;
+  private drawRoad3D(ctx: CanvasRenderingContext2D, track: Track, centerIndex: number, cam: ReturnType<Renderer['makeCameraFrame']>): void {
     const n = track.samples.length;
-    const from = Math.max(0, centerIndex - 160);
-    const to = Math.min(n - 1, centerIndex + 160);
+    const from = Math.max(0, centerIndex - 60);
+    const to = Math.min(n - 1, centerIndex + 220);
     if (to <= from) return;
 
-    // Shoulders.
-    const shoulder = new Path2D();
-    this.addRibbon(shoulder, track, from, to, 1.5);
-    ctx.fillStyle = 'rgba(96,88,60,0.85)';
-    ctx.fill(shoulder);
+    // Draw far -> near as quads between samples.
+    for (let i = to - 1; i >= from; i--) {
+      const a = track.samples[i];
+      const b = track.samples[i + 1];
+      if (!b) continue;
+      const surface = a.surface;
 
-    // Road surface split by material.
-    for (const run of track.surfaceRuns) {
-      const a = Math.max(from - 1, run.from);
-      const b = Math.min(to + 1, run.to - 1);
-      if (b < a || run.to <= from || run.from > to) continue;
-      const path = new Path2D();
-      this.addRibbon(path, track, a, b, 0);
-      ctx.fillStyle = run.surface === 'tarmac' ? '#56544f' : '#a08b6a';
-      ctx.fill(path);
-      if (run.surface === 'tarmac') {
-        const path2 = new Path2D();
-        this.addRibbon(path2, track, a, b, -0.32);
-        ctx.fillStyle = 'rgba(108,106,100,0.38)';
-        ctx.fill(path2);
+      // shoulder
+      this.drawRoadQuad(ctx, cam, a, b, a.halfWidth + 1.2, b.halfWidth + 1.2, surface === 'tarmac' ? '#7a7668' : '#8a7a5a', 0);
+      // road
+      this.drawRoadQuad(ctx, cam, a, b, a.halfWidth, b.halfWidth, surface === 'tarmac' ? '#5a5854' : '#a48f6d', 0.01);
+      // center-ish tint / wheel rut hint
+      if (surface === 'gravel') {
+        this.drawRoadQuad(ctx, cam, a, b, a.halfWidth * 0.35, b.halfWidth * 0.35, '#b8a480', 0.015);
+      } else {
+        // faint darker lane
+        this.drawRoadQuad(ctx, cam, a, b, a.halfWidth * 0.85, b.halfWidth * 0.85, '#64625d', 0.012);
       }
     }
 
-    // Gravel wheel ruts.
-    for (const run of track.surfaceRuns) {
-      if (run.surface !== 'gravel') continue;
-      const a = Math.max(from, run.from);
-      const b = Math.min(to, run.to - 1);
-      if (b < a || run.to <= from || run.from > to) continue;
-      for (const offset of [-1.02, 1.02]) {
-        const path = new Path2D();
-        for (let i = a; i <= b; i++) {
-          const sample = track.samples[i];
-          const px = sample.x + sample.nx * offset;
-          const py = sample.y + sample.ny * offset;
-          if (i === a) path.moveTo(px, py);
-          else path.lineTo(px, py);
-        }
-        ctx.strokeStyle = 'rgba(62,50,35,0.16)';
-        ctx.lineWidth = 0.62;
-        ctx.lineCap = 'round';
-        ctx.stroke(path);
-      }
-      // Lighter crown in the middle.
-      const crown = new Path2D();
-      for (let i = a; i <= b; i++) {
-        const sample = track.samples[i];
-        if (i === a) crown.moveTo(sample.x, sample.y);
-        else crown.lineTo(sample.x, sample.y);
-      }
-      ctx.strokeStyle = 'rgba(224,203,166,0.12)';
-      ctx.lineWidth = 2.2;
-      ctx.stroke(crown);
-    }
-
-    // Soft dark edges.
-    for (const side of [1, -1]) {
-      const path = new Path2D();
-      for (let i = from; i <= to; i++) {
-        const sample = track.samples[i];
-        const px = sample.x + sample.nx * sample.halfWidth * side;
-        const py = sample.y + sample.ny * sample.halfWidth * side;
-        if (i === from) path.moveTo(px, py);
-        else path.lineTo(px, py);
-      }
-      ctx.strokeStyle = 'rgba(40,34,26,0.3)';
-      ctx.lineWidth = 0.16;
-      ctx.stroke(path);
-    }
-  }
-
-  private addRibbon(path: Path2D, track: Track, from: number, to: number, extra: number): void {
-    for (let i = from; i <= to; i++) {
-      const sample = track.samples[i];
-      const w = sample.halfWidth + extra;
-      if (i === from) path.moveTo(sample.x + sample.nx * w, sample.y + sample.ny * w);
-      else path.lineTo(sample.x + sample.nx * w, sample.y + sample.ny * w);
-    }
-    for (let i = to; i >= from; i--) {
-      const sample = track.samples[i];
-      const w = sample.halfWidth + extra;
-      path.lineTo(sample.x - sample.nx * w, sample.y - sample.ny * w);
-    }
-    path.closePath();
-  }
-
-  private drawMarks(x0: number, y0: number, x1: number, y1: number): void {
-    const { ctx } = this;
-    if (!this.marks.length) return;
-    ctx.lineCap = 'round';
-    ctx.lineWidth = 0.34;
-
-    for (const dark of [true, false]) {
-      ctx.strokeStyle = dark ? 'rgba(24,24,23,0.5)' : 'rgba(92,74,48,0.36)';
+    // edge lines
+    ctx.lineWidth = 1.5;
+    for (const side of [-1, 1]) {
       ctx.beginPath();
-      for (const mark of this.marks) {
-        if (mark.dark !== dark) continue;
-        if (mark.x1 < x0 || mark.x1 > x1 || mark.y1 < y0 || mark.y1 > y1) continue;
-        ctx.moveTo(mark.x1, mark.y1);
-        ctx.lineTo(mark.x2, mark.y2);
+      let started = false;
+      for (let i = from; i <= to; i++) {
+        const s = track.samples[i];
+        const p = cam.project(s.x + s.nx * s.halfWidth * side, s.y + s.ny * s.halfWidth * side, 0.03);
+        if (!p) { started = false; continue; }
+        if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+        else ctx.lineTo(p.x, p.y);
       }
+      ctx.strokeStyle = 'rgba(245,238,220,0.35)';
+      ctx.stroke();
+    }
+
+    // start/finish/checkpoints
+    this.drawGate3D(ctx, cam, track, track.startS, centerIndex, 'start');
+    this.drawGate3D(ctx, cam, track, track.finishS, centerIndex, 'finish');
+    for (const cp of track.checkpoints) this.drawGate3D(ctx, cam, track, cp, centerIndex, 'cp');
+  }
+
+  private drawRoadQuad(
+    ctx: CanvasRenderingContext2D,
+    cam: ReturnType<Renderer['makeCameraFrame']>,
+    a: Track['samples'][number],
+    b: Track['samples'][number],
+    wa: number,
+    wb: number,
+    color: string,
+    z: number,
+  ): void {
+    const p1 = cam.project(a.x + a.nx * wa, a.y + a.ny * wa, z);
+    const p2 = cam.project(b.x + b.nx * wb, b.y + b.ny * wb, z);
+    const p3 = cam.project(b.x - b.nx * wb, b.y - b.ny * wb, z);
+    const p4 = cam.project(a.x - a.nx * wa, a.y - a.ny * wa, z);
+    if (!p1 || !p2 || !p3 || !p4) return;
+    // backface/degenerate guard
+    const area = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
+    if (Math.abs(area) < 0.01) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.lineTo(p4.x, p4.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawGate3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, track: Track, s: number, centerIndex: number, kind: 'start' | 'finish' | 'cp'): void {
+    const carS = track.samples[centerIndex]?.s ?? 0;
+    if (Math.abs(s - carS) > 260) return;
+    const idx = indexAtS(track, s);
+    const sm = track.samples[idx];
+    const w = sm.halfWidth + 1.2;
+    const h = kind === 'cp' ? 3.2 : 4.2;
+    const color = kind === 'start' ? '#7dff8a' : kind === 'finish' ? '#ff6b57' : '#ffd166';
+
+    const lx = sm.x + sm.nx * w;
+    const ly = sm.y + sm.ny * w;
+    const rx = sm.x - sm.nx * w;
+    const ry = sm.y - sm.ny * w;
+    const lb = cam.project(lx, ly, 0);
+    const lt = cam.project(lx, ly, h);
+    const rb = cam.project(rx, ry, 0);
+    const rt = cam.project(rx, ry, h);
+    if (!lb || !lt || !rb || !rt) return;
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2, lt.scale * 0.08);
+    ctx.beginPath(); ctx.moveTo(lb.x, lb.y); ctx.lineTo(lt.x, lt.y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rb.x, rb.y); ctx.lineTo(rt.x, rt.y); ctx.stroke();
+    ctx.lineWidth = Math.max(1.5, lt.scale * 0.06);
+    ctx.beginPath(); ctx.moveTo(lt.x, lt.y); ctx.lineTo(rt.x, rt.y); ctx.stroke();
+
+    // small banner for start/finish
+    if (kind !== 'cp') {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.18;
+      ctx.beginPath(); ctx.moveTo(lb.x, lb.y); ctx.lineTo(lt.x, lt.y); ctx.lineTo(rt.x, rt.y); ctx.lineTo(rb.x, rb.y); ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  private drawMarks3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>): void {
+    if (!this.marks.length) return;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (const mark of this.marks) {
+      const a = cam.project(mark.x1, mark.y1, 0.03);
+      const b = cam.project(mark.x2, mark.y2, 0.03);
+      if (!a || !b) continue;
+      const alpha = clamp(0.35 * (1 - (a.z / 220)), 0.03, 0.35);
+      ctx.strokeStyle = mark.dark ? `rgba(20,20,20,${alpha})` : `rgba(70,55,35,${alpha * 0.8})`;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
       ctx.stroke();
     }
   }
 
-  private drawParticles(): void {
-    const { ctx } = this;
+  private drawObjects3D(ctx: CanvasRenderingContext2D, track: Track, centerIndex: number, cam: ReturnType<Renderer['makeCameraFrame']>): void {
+    const carS = track.samples[centerIndex]?.s ?? 0;
+    const items: Array<{ z: number; draw: () => void }> = [];
+
+    // collect nearby trees via spatial query around camera focus and a bit ahead
+    const aheadX = cam.camX + Math.cos(cam.yaw) * 80;
+    const aheadY = cam.camY + Math.sin(cam.yaw) * 80;
+    const minX = Math.min(cam.camX, aheadX) - 90;
+    const maxX = Math.max(cam.camX, aheadX) + 90;
+    const minY = Math.min(cam.camY, aheadY) - 90;
+    const maxY = Math.max(cam.camY, aheadY) + 90;
+    treesInRect(track, minX, minY, maxX, maxY, this.treeBuf);
+    for (const tree of this.treeBuf) {
+      const p = cam.project(tree.x, tree.y, 0);
+      if (!p || p.z > 260) continue;
+      // only draw if roughly in front/around view
+      if (p.x < -120 || p.x > cam.width + 120 || p.y < -200 || p.y > cam.height + 120) continue;
+      items.push({ z: p.z, draw: () => this.drawTree3D(ctx, cam, tree) });
+    }
+
+    for (const prop of track.props) {
+      if (Math.abs(prop.s - carS) > 260) continue;
+      const p = cam.project(prop.x, prop.y, 0);
+      if (!p || p.z > 260) continue;
+      items.push({ z: p.z, draw: () => this.drawProp3D(ctx, cam, prop) });
+    }
+
+    items.sort((a, b) => b.z - a.z);
+    for (const it of items) it.draw();
+  }
+
+  private drawTree3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, tree: Tree): void {
+    const base = cam.project(tree.x, tree.y, 0);
+    if (!base) return;
+    const h = tree.r * (1.8 + (tree.kind === 1 ? 0.8 : 0.2));
+    const top = cam.project(tree.x, tree.y, h);
+    const mid = cam.project(tree.x, tree.y, h * 0.45);
+    if (!top || !mid) return;
+    const w = Math.max(2, tree.r * base.scale * 0.9);
+    const trunkW = Math.max(1, w * 0.18);
+
+    // trunk
+    ctx.strokeStyle = '#5a412b';
+    ctx.lineWidth = trunkW;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(mid.x, mid.y);
+    ctx.stroke();
+
+    const foliage = tree.kind === 1 ? '#2f5a34' : '#5f7f3a';
+    const foliage2 = tree.kind === 1 ? '#3f7244' : '#7a9a4e';
+
+    // simple cone/tree blob
+    ctx.fillStyle = foliage;
+    ctx.beginPath();
+    ctx.moveTo(top.x, top.y);
+    ctx.lineTo(base.x + w, mid.y + w * 0.15);
+    ctx.lineTo(base.x - w, mid.y + w * 0.15);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = foliage2;
+    ctx.beginPath();
+    ctx.ellipse(top.x - w * 0.15, top.y + (base.y - top.y) * 0.35, w * 0.55, w * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawProp3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>, prop: Prop): void {
+    const base = cam.project(prop.x, prop.y, 0);
+    if (!base) return;
+    if (prop.kind === 'rock') {
+      const h = prop.size * 0.7;
+      const top = cam.project(prop.x, prop.y, h);
+      if (!top) return;
+      const w = Math.max(2, prop.size * base.scale * 0.8);
+      ctx.fillStyle = '#8a8478';
+      ctx.beginPath();
+      ctx.moveTo(base.x - w, base.y);
+      ctx.lineTo(base.x - w * 0.4, top.y);
+      ctx.lineTo(base.x + w * 0.5, top.y + w * 0.1);
+      ctx.lineTo(base.x + w, base.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#6f6a60';
+      ctx.beginPath();
+      ctx.moveTo(base.x + w * 0.05, base.y);
+      ctx.lineTo(base.x - w * 0.1, top.y + w * 0.05);
+      ctx.lineTo(base.x + w * 0.5, top.y + w * 0.1);
+      ctx.lineTo(base.x + w, base.y);
+      ctx.closePath();
+      ctx.fill();
+    } else if (prop.kind === 'bush') {
+      const h = prop.size * 0.8;
+      const top = cam.project(prop.x, prop.y, h);
+      if (!top) return;
+      const w = Math.max(2, prop.size * base.scale * 0.9);
+      ctx.fillStyle = '#567a3b';
+      ctx.beginPath();
+      ctx.ellipse(base.x, (base.y + top.y) * 0.55, w, w * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const top = cam.project(prop.x, prop.y, 1.2);
+      if (!top) return;
+      ctx.strokeStyle = '#d9d3bf';
+      ctx.lineWidth = Math.max(1, base.scale * 0.06);
+      ctx.beginPath(); ctx.moveTo(base.x, base.y); ctx.lineTo(top.x, top.y); ctx.stroke();
+    }
+  }
+
+  private drawParticles3D(ctx: CanvasRenderingContext2D, cam: ReturnType<Renderer['makeCameraFrame']>): void {
     for (const p of this.particles) {
+      const pr = cam.project(p.x, p.y, 0.25);
+      if (!pr) continue;
       const t = clamp(p.life / p.maxLife, 0, 1);
+      const size = Math.max(1, p.size * pr.scale * 0.25);
       ctx.fillStyle = `rgba(${p.r},${p.g},${p.b},${p.alpha * t})`;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.arc(pr.x, pr.y, size, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  private drawCarPose(
+  private drawCar3D(
+    ctx: CanvasRenderingContext2D,
+    cam: ReturnType<Renderer['makeCameraFrame']>,
     x: number,
     y: number,
     heading: number,
     steer: number,
     brake: number,
     ghost: boolean,
+    time: number,
   ): void {
-    const { ctx } = this;
-    if (!ghost) {
-      ctx.save();
-      ctx.translate(x + 0.55, y + 0.75);
-      ctx.rotate(heading);
-      ctx.fillStyle = 'rgba(12,16,10,0.3)';
-      ctx.beginPath();
-      ctx.roundRect(-2.05, -0.95, 4.1, 1.9, 0.55);
-      ctx.fill();
-      ctx.restore();
-    }
+    const base: Vec3 = { x, y, z: 0 };
+    const yaw = heading;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
 
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(heading);
-    if (ghost) ctx.globalAlpha = 0.3;
+    const localToWorld = (lx: number, ly: number, lz: number): Vec3 => ({
+      x: base.x + lx * cos - ly * sin,
+      y: base.y + lx * sin + ly * cos,
+      z: base.z + lz,
+    });
 
-    // Wheels.
-    ctx.fillStyle = ghost ? '#0d1418' : '#1b1b1d';
-    for (const side of [-1, 1]) {
-      for (const axle of [-1.18, 1.18]) {
-        ctx.save();
-        ctx.translate(axle, side * 0.84);
-        if (axle > 0) ctx.rotate(steer * 0.9);
-        ctx.fillStyle = ghost ? '#0d1418' : '#171719';
+    const drawBox = (cxL: number, cyL: number, czL: number, sx: number, sy: number, sz: number, color: string, topColor?: string) => {
+      // 8 corners
+      const corners: Vec3[] = [];
+      for (const dx of [-sx / 2, sx / 2]) {
+        for (const dy of [-sy / 2, sy / 2]) {
+          for (const dz of [0, sz]) {
+            corners.push(localToWorld(cxL + dx, cyL + dy, czL + dz));
+          }
+        }
+      }
+      const pts = corners.map((c) => cam.project(c.x, c.y, c.z));
+      if (pts.some((p) => !p)) return;
+      const p = pts as Proj[];
+      // faces by indices (box corner order from loops: (-x,-y,0),(-x,-y,sz),(-x,y,0),(-x,y,sz),(x,-y,0),(x,-y,sz),(x,y,0),(x,y,sz))
+      const faces: number[][] = [
+        [0, 4, 6, 2], // bottom
+        [1, 5, 7, 3], // top
+        [0, 1, 5, 4], // side -y
+        [2, 3, 7, 6], // side +y
+        [0, 1, 3, 2], // rear -x
+        [4, 5, 7, 6], // front +x
+      ];
+      // painter: draw far faces first by avg z
+      const faceData = faces.map((idxs) => {
+        const zz = idxs.reduce((acc, i) => acc + p[i].z, 0) / idxs.length;
+        return { idxs, zz };
+      }).sort((a, b) => b.zz - a.zz);
+
+      for (const f of faceData) {
+        const poly = f.idxs.map((i) => p[i]);
         ctx.beginPath();
-        ctx.roundRect(-0.36, -0.17, 0.72, 0.34, 0.1);
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+        ctx.closePath();
+        ctx.fillStyle = (topColor && f === faceData[faceData.length - 1]) ? topColor : color;
+        // simple shading by face normal-ish using index
         ctx.fill();
-        ctx.restore();
+        ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    };
+
+    const bodyColor = ghost ? 'rgba(160,220,235,0.45)' : '#d85a3a';
+    const cabinColor = ghost ? 'rgba(120,170,190,0.45)' : '#7fb6d6';
+    const dark = ghost ? 'rgba(60,80,90,0.45)' : '#2a2f33';
+
+    // shadow
+    if (!ghost) {
+      const s1 = cam.project(x - 1.0, y - 0.8, 0.02);
+      const s2 = cam.project(x + 1.2, y - 0.8, 0.02);
+      const s3 = cam.project(x + 1.2, y + 0.8, 0.02);
+      const s4 = cam.project(x - 1.0, y + 0.8, 0.02);
+      if (s1 && s2 && s3 && s4) {
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y); ctx.lineTo(s2.x, s2.y); ctx.lineTo(s3.x, s3.y); ctx.lineTo(s4.x, s4.y); ctx.closePath();
+        ctx.fill();
       }
     }
 
-    // Body.
-    const body = ghost ? '#9fe9ff' : '#e2542f';
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.roundRect(-1.98, -0.9, 3.96, 1.8, 0.44);
-    ctx.fill();
-    ctx.strokeStyle = ghost ? 'rgba(220,250,255,0.6)' : 'rgba(70,25,14,0.55)';
-    ctx.lineWidth = 0.06;
-    ctx.stroke();
-
-    if (!ghost) {
-      // Bonnet stripe and side accents.
-      ctx.fillStyle = 'rgba(250,244,228,0.92)';
-      ctx.beginPath();
-      ctx.roundRect(0.45, -0.22, 1.5, 0.44, 0.12);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(250,244,228,0.35)';
-      ctx.beginPath();
-      ctx.roundRect(-1.75, -0.78, 0.32, 1.56, 0.08);
-      ctx.fill();
-    }
-
-    // Windows.
-    ctx.fillStyle = ghost ? 'rgba(32,54,62,0.45)' : '#26343c';
-    ctx.beginPath();
-    ctx.moveTo(0.52, -0.66);
-    ctx.lineTo(1.02, -0.55);
-    ctx.lineTo(1.02, 0.55);
-    ctx.lineTo(0.52, 0.66);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = ghost ? 'rgba(32,54,62,0.35)' : '#1d292f';
-    ctx.beginPath();
-    ctx.moveTo(-1.35, -0.62);
-    ctx.lineTo(-0.92, -0.55);
-    ctx.lineTo(-0.92, 0.55);
-    ctx.lineTo(-1.35, 0.62);
-    ctx.closePath();
-    ctx.fill();
-
-    if (!ghost) {
-      // Roof number plate.
-      ctx.fillStyle = 'rgba(245,241,228,0.92)';
-      ctx.beginPath();
-      ctx.arc(-0.12, 0, 0.37, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#20242a';
-      ctx.font = 'bold 0.5px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('7', -0.12, 0.02);
-      ctx.textAlign = 'start';
-      ctx.textBaseline = 'alphabetic';
-
-      // Lights.
-      ctx.fillStyle = 'rgba(255,238,180,0.95)';
-      ctx.beginPath();
-      ctx.roundRect(1.72, -0.66, 0.16, 0.3, 0.05);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.roundRect(1.72, 0.36, 0.16, 0.3, 0.05);
-      ctx.fill();
-
-      ctx.fillStyle = brake > 0.1 ? '#ff4030' : '#a8281c';
-      ctx.beginPath();
-      ctx.roundRect(-1.98, -0.68, 0.12, 0.28, 0.04);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.roundRect(-1.98, 0.4, 0.12, 0.28, 0.04);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = 'rgba(230,255,255,0.8)';
-      ctx.beginPath();
-      ctx.roundRect(-1.98, -0.7, 0.1, 0.26, 0.04);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.roundRect(-1.98, 0.44, 0.1, 0.26, 0.04);
-      ctx.fill();
-    }
-
-    ctx.restore();
-  }
-
-  private drawGates(track: Track, centerIndex: number): void {
-    const carS = track.samples[centerIndex]?.s ?? 0;
-    if (Math.abs(track.startS - carS) < 280) {
-      this.drawGate(track, track.startS, 'start');
-    }
-    if (Math.abs(track.finishS - carS) < 280) {
-      this.drawGate(track, track.finishS, 'finish');
-    }
-    for (const cp of track.checkpoints) {
-      if (Math.abs(cp - carS) < 280) this.drawGate(track, cp, 'checkpoint');
-    }
-  }
-
-  private drawGate(track: Track, s: number, kind: 'start' | 'finish' | 'checkpoint'): void {
-    const { ctx } = this;
-    const idx = indexAtS(track, s);
-    const sample = track.samples[idx];
-    const angle = Math.atan2(sample.dirY, sample.dirX);
-    const w = sample.halfWidth;
-
-    ctx.save();
-    ctx.translate(sample.x, sample.y);
-    ctx.rotate(angle);
-
-    const postOffset = w + 1.25;
-    const postSize = kind === 'checkpoint' ? 0.32 : 0.55;
-
-    if (kind === 'checkpoint') {
-      ctx.fillStyle = 'rgba(232,128,42,0.16)';
-      ctx.beginPath();
-      ctx.rect(-0.5, -w, 1, w * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(232,128,42,0.5)';
-      ctx.setLineDash([0.9, 0.7]);
-      ctx.lineWidth = 0.18;
-      ctx.beginPath();
-      ctx.moveTo(0, -w);
-      ctx.lineTo(0, w);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    } else {
-      const cells = 12;
-      const cell = (w * 2 + 0.4) / cells;
-      for (let i = 0; i < cells; i++) {
-        for (let j = 0; j < 2; j++) {
-          ctx.fillStyle = (i + j) % 2 === 0 ? 'rgba(245,242,232,0.92)' : 'rgba(30,30,30,0.92)';
-          ctx.fillRect(-0.55 + j * 0.55, -w - 0.2 + i * cell, 0.55, cell);
+    // wheels (as small boxes)
+    const wheelH = 0.55;
+    const wheelW = 0.32;
+    const wheelL = 0.62;
+    const axles = [-1.15, 1.15];
+    const sides = [-0.78, 0.78];
+    for (const ax of axles) {
+      for (const side of sides) {
+        let wx = ax, wy = side;
+        // steer front wheels visually
+        if (ax > 0) {
+          // approximate by drawing rotated thin box as polygon
+          const sa = steer * 0.6;
+          const c = Math.cos(sa), s = Math.sin(sa);
+          const pts = [
+            [-wheelL/2,-wheelW/2],[wheelL/2,-wheelW/2],[wheelL/2,wheelW/2],[-wheelL/2,wheelW/2]
+          ].map(([px,py]) => {
+            const rxp = px*c - py*s;
+            const ryp = px*s + py*c;
+            return localToWorld(wx+rxp, wy+ryp, 0);
+          });
+          const topPts = [
+            [-wheelL/2,-wheelW/2],[wheelL/2,-wheelW/2],[wheelL/2,wheelW/2],[-wheelL/2,wheelW/2]
+          ].map(([px,py]) => {
+            const rxp = px*c - py*s;
+            const ryp = px*s + py*c;
+            return localToWorld(wx+rxp, wy+ryp, wheelH);
+          });
+          const pb = pts.map(v=>cam.project(v.x,v.y,v.z));
+          const pt = topPts.map(v=>cam.project(v.x,v.y,v.z));
+          if (!pb.some(p=>!p) && !pt.some(p=>!p)) {
+            const Ptb = pb as Proj[]; const Ptt = pt as Proj[];
+            ctx.fillStyle = dark;
+            // top
+            ctx.beginPath(); ctx.moveTo(Ptt[0].x,Ptt[0].y); for(let i=1;i<4;i++) ctx.lineTo(Ptt[i].x,Ptt[i].y); ctx.closePath(); ctx.fill();
+            // side
+            ctx.beginPath(); ctx.moveTo(Ptb[0].x,Ptb[0].y); ctx.lineTo(Ptb[1].x,Ptb[1].y); ctx.lineTo(Ptt[1].x,Ptt[1].y); ctx.lineTo(Ptt[0].x,Ptt[0].y); ctx.closePath(); ctx.fillStyle='#1c2023'; ctx.fill();
+          }
+        } else {
+          drawBox(wx, wy, 0, wheelL, wheelW, wheelH, dark);
         }
       }
     }
 
-    for (const side of [-1, 1]) {
-      const py = side * postOffset;
-      ctx.fillStyle = kind === 'checkpoint' ? '#e8802a' : '#f3f0e6';
+    // body
+    drawBox(-0.1, 0, 0.32, 3.8, 1.55, 0.62, bodyColor, bodyColor);
+    // cabin
+    drawBox(-0.35, 0, 0.92, 1.5, 1.25, 0.7, cabinColor, '#9fd0ea');
+
+    // headlights / taillights
+    const hl = (lx:number, ly:number, lz:number, col:string) => {
+      const p = cam.project(...(() => { const w=localToWorld(lx,ly,lz); return [w.x,w.y,w.z] as [number,number,number]; })());
+      if (!p) return;
+      ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.arc(0, py, postSize, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, Math.max(1.5, p.scale * 0.05), 0, Math.PI*2);
       ctx.fill();
-      ctx.fillStyle = kind === 'checkpoint' ? '#9c5015' : '#cf3f2e';
-      ctx.beginPath();
-      ctx.arc(0, py, postSize * 0.55, 0, Math.PI * 2);
-      ctx.fill();
+    };
+    if (!ghost) {
+      hl(1.82, -0.45, 0.62, '#ffe9a6');
+      hl(1.82, 0.45, 0.62, '#ffe9a6');
+      hl(-1.95, -0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
+      hl(-1.95, 0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
     }
-    ctx.restore();
   }
 }
 
@@ -678,97 +733,4 @@ function dustColor(surface: DrivingSurface): { r: number; g: number; b: number }
     default:
       return { r: 120, g: 122, b: 88 };
   }
-}
-
-function buildTerrain(track: Track): HTMLCanvasElement {
-  const b = track.bbox;
-  const worldW = b.x1 - b.x0;
-  const worldH = b.y1 - b.y0;
-  const W = 768;
-  const H = Math.max(220, Math.min(1024, Math.round((W * worldH) / worldW)));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-  const img = ctx.createImageData(W, H);
-  const data = img.data;
-
-  const height = new Float32Array(W * H);
-  for (let py = 0; py < H; py++) {
-    for (let px = 0; px < W; px++) {
-      const wx = b.x0 + ((px + 0.5) / W) * worldW;
-      const wy = b.y0 + ((py + 0.5) / H) * worldH;
-      height[py * W + px] = fbm(wx / 900, wy / 900, track.genSeed + 5, 3);
-    }
-  }
-
-  for (let py = 0; py < H; py++) {
-    for (let px = 0; px < W; px++) {
-      const i = py * W + px;
-      const wx = b.x0 + ((px + 0.5) / W) * worldW;
-      const wy = b.y0 + ((py + 0.5) / H) * worldH;
-
-      const dryPatch = fbm(wx / 260, wy / 260, track.genSeed + 12, 2);
-      const detail = fbm(wx / 70, wy / 70, track.genSeed + 21, 2);
-      const forestMacro = fbm(wx / 640, wy / 640, track.genSeed + 77, 2);
-      const treeDensity = fbm(wx / 210, wy / 210, track.genSeed + 31, 3);
-      const forest = smoothstep(0.42, 0.62, treeDensity - (forestMacro - 0.5) * 0.28);
-
-      const left = height[py * W + Math.max(0, px - 1)];
-      const right = height[py * W + Math.min(W - 1, px + 1)];
-      const up = height[Math.max(0, py - 1) * W + px];
-      const down = height[Math.min(H - 1, py + 1) * W + px];
-      const shade = clamp(0.5 + (left - right) * 5.5 + (up - down) * 4.2, 0, 1);
-      const shadeMul = 0.84 + shade * 0.3;
-
-      const dry = smoothstep(0.56, 0.78, dryPatch);
-      let cr = 112 + dry * 34 + (detail - 0.5) * 16;
-      let cg = 127 + dry * 17 + (detail - 0.5) * 14;
-      let cb = 69 + dry * 25 + (detail - 0.5) * 10;
-
-      cr = cr * (1 - forest) + 57 * forest;
-      cg = cg * (1 - forest) + 79 * forest;
-      cb = cb * (1 - forest) + 47 * forest;
-
-      const idx = i * 4;
-      data[idx] = clamp(cr * shadeMul, 0, 255);
-      data[idx + 1] = clamp(cg * shadeMul, 0, 255);
-      data[idx + 2] = clamp(cb * shadeMul, 0, 255);
-      data[idx + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  return canvas;
-}
-
-function buildDetailTile(seed: number): HTMLCanvasElement {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-  const rng = makeRng(seed ^ 0xa1b2c3d4);
-
-  for (let i = 0; i < 900; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const light = rng() < 0.5;
-    ctx.fillStyle = light ? 'rgba(220,220,180,0.035)' : 'rgba(20,26,12,0.05)';
-    ctx.fillRect(x, y, 1 + rng() * 1.6, 1 + rng() * 1.6);
-  }
-  for (let i = 0; i < 70; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    ctx.strokeStyle = 'rgba(30,42,18,0.05)';
-    ctx.lineWidth = 0.7;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + (rng() - 0.5) * 5, y + (rng() - 0.5) * 5);
-    ctx.stroke();
-  }
-  return canvas;
 }

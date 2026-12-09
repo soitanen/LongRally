@@ -2,22 +2,41 @@ import { clamp, damp, hypot } from './math';
 import type { CarState } from './physics';
 
 export interface Camera {
+  /** Focus point on ground (world). */
   x: number;
   y: number;
+  /** Legacy 2D zoom kept for HUD/minimap compatibility (pixels per metre). */
   zoom: number;
   baseZoom: number;
   shake: number;
   shakeTime: number;
-  /** Direction the camera looks along (world radians). Up on screen = this. */
+  /** Direction the camera looks along (world radians, 0 = +x). */
   viewHeading: number;
+  /** Chase-cam parameters (metres / radians). */
+  distance: number;
+  height: number;
+  pitch: number;
+  /** Look-ahead distance along movement direction. */
+  lookAhead: number;
 }
 
 export function createCamera(x: number, y: number, baseZoom: number): Camera {
-  return { x, y, zoom: baseZoom, baseZoom, shake: 0, shakeTime: 0, viewHeading: 0 };
+  return {
+    x, y,
+    zoom: baseZoom,
+    baseZoom,
+    shake: 0,
+    shakeTime: 0,
+    viewHeading: 0,
+    distance: 16,
+    height: 8.5,
+    pitch: 0.52,
+    lookAhead: 10,
+  };
 }
 
 export function setViewportHeight(camera: Camera, height: number): void {
-  // Slightly wider view because car sits low on screen.
+  // Kept for minimap scale.
   camera.baseZoom = clamp(height / 92, 6.8, 11.8);
 }
 
@@ -32,29 +51,30 @@ export function desiredViewHeading(car: CarState): number {
   const cos = Math.cos(car.heading);
   const sin = Math.sin(car.heading);
   const forwardSpeed = car.vx * cos + car.vy * sin;
-  // Below 5 km/h (1.39 m/s) or while reversing, keep heading so the car
-  // doesn't flip and the direction stays stable.
+  // Below 5 km/h (1.39 m/s) or while reversing, keep heading so direction stays stable.
   if (speed < 1.4 || forwardSpeed < 0.6) return car.heading;
   return Math.atan2(car.vy, car.vx);
 }
 
 export function updateCamera(camera: Camera, car: CarState, speed: number, dt: number): void {
-  // Camera looks along direction of movement (track), not car heading.
-  // This makes the car symbol rotate by slip angle during a slide.
+  // Chase camera follows direction of movement (so slip is visible).
   const target = desiredViewHeading(car);
   const diff = normalizeAngle(target - camera.viewHeading);
-  // Faster follow when moving, but still smooth.
-  const follow = speed < 1.4 ? 10 : 6.5;
+  const follow = speed < 1.4 ? 8 : 5.5;
   camera.viewHeading = normalizeAngle(camera.viewHeading + diff * clamp(follow * dt, 0, 1));
 
+  // Focus point: slightly ahead of car for readability.
   const cos = Math.cos(camera.viewHeading);
   const sin = Math.sin(camera.viewHeading);
-  const look = clamp(speed * 0.55, 0, 24);
-  const lookX = cos * look;
-  const lookY = sin * look;
+  const look = clamp(speed * 0.35, 0, 12);
+  camera.lookAhead = damp(camera.lookAhead, 7 + look, 3, dt);
+  camera.x = damp(camera.x, car.x + cos * look * 0.6, 5.5, dt);
+  camera.y = damp(camera.y, car.y + sin * look * 0.6, 5.5, dt);
 
-  camera.x = damp(camera.x, car.x + lookX, 5.5, dt);
-  camera.y = damp(camera.y, car.y + lookY, 5.5, dt);
+  // Slight speed effects (kept subtle for prototype).
+  camera.distance = damp(camera.distance, 15.5 + clamp(speed * 0.06, 0, 3.5), 2.0, dt);
+  camera.height = damp(camera.height, 8.2 + clamp(speed * 0.015, 0, 1.2), 2.0, dt);
+  camera.pitch = damp(camera.pitch, 0.50 - clamp(speed * 0.0012, 0, 0.05), 1.5, dt);
 
   const speedZoom = camera.baseZoom * clamp(1.03 - speed * 0.0065, 0.7, 1.05);
   camera.zoom = damp(camera.zoom, speedZoom, 2.2, dt);
@@ -67,4 +87,5 @@ export function snapCamera(camera: Camera, x: number, y: number, heading = 0): v
   camera.x = x;
   camera.y = y;
   camera.viewHeading = heading;
+  camera.lookAhead = 10;
 }
