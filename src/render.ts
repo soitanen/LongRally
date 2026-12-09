@@ -250,10 +250,10 @@ export class Renderer {
     const rl = Math.hypot(rx, ry, rz) || 1;
     rx /= rl; ry /= rl; rz /= rl;
 
-    // Up = right x forward
-    let ux = ry * fz - rz * fy;
-    let uy = rz * fx - rx * fz;
-    let uz = rx * fy - ry * fx;
+    // Up = forward x right (keeps +Z as world up)
+    let ux = fy * rz - fz * ry;
+    let uy = fz * rx - fx * rz;
+    let uz = fx * ry - fy * rx;
     const ul = Math.hypot(ux, uy, uz) || 1;
     ux /= ul; uy /= ul; uz /= ul;
 

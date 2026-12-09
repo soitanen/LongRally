@@ -219,7 +219,7 @@ export class Hud {
             <div><b>${gravelPct}%</b><span>\u0433\u0440\u0430\u0432\u0438\u0439</span></div>
             <div><b>${tarmacPct}%</b><span>\u0430\u0441\u0444\u0430\u043b\u044c\u0442</span></div>
           </div>
-                    <div class="best-line">
+                              <div class="best-line">
             ${best ? `?????? ?????: <b>${formatTime(best.time)}</b> ? ??????? ?? ??????` : '??????? ??????? ??? ???'}
           </div>
         </div>
@@ -643,7 +643,7 @@ export class Hud {
     ctx.fillStyle = 'rgba(243,235,217,0.45)';
     ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('x1000 об/мин', cx, cy + r * 0.38);
+    ctx.fillText('x1000 ??/???', cx, cy + r * 0.38);
 
     // needle
     const needleA = rpmToA(rpm);
