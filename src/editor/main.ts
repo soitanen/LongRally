@@ -677,47 +677,57 @@ function drawBasemap(anchor: CustomTrackGeo): void {
 
 function drawRoad(raw: RawTrack): void {
   const c = ctx!;
-  const roadWidth = Math.max(3, ((state.halfWidth * 2) / state.scale) * cam.zoom);
-  const all = new Path2D();
-  const paths: Record<SurfaceKind, Path2D> = {
-    gravel: new Path2D(),
-    tarmac: new Path2D(),
+  const toScreen = (s: any) => ({ x: screenX(s.x / state.scale), y: screenY(s.y / state.scale) });
+  const halfPx = (s: any) => Math.max(1.5, (s.halfWidth / state.scale) * cam.zoom);
+
+  const drawRibbon = (from: number, to: number, fill: string, stroke?: string, pad = 0) => {
+    if (to - from < 1) return;
+    const left: Array<{x:number;y:number}> = [];
+    const right: Array<{x:number;y:number}> = [];
+    for (let i = from; i <= to; i++) {
+      const s = raw.samples[i];
+      const p = toScreen(s);
+      // normal in screen space (y is down in image coords; use sample.nx/ny in world then scale)
+      const nx = s.nx;
+      const ny = s.ny;
+      const w = halfPx(s) + pad;
+      left.push({ x: p.x + nx * w, y: p.y + ny * w });
+      right.push({ x: p.x - nx * w, y: p.y - ny * w });
+    }
+    c.beginPath();
+    c.moveTo(left[0].x, left[0].y);
+    for (let i = 1; i < left.length; i++) c.lineTo(left[i].x, left[i].y);
+    for (let i = right.length - 1; i >= 0; i--) c.lineTo(right[i].x, right[i].y);
+    c.closePath();
+    c.fillStyle = fill;
+    c.fill();
+    if (stroke) { c.strokeStyle = stroke; c.lineWidth = 1; c.stroke(); }
   };
 
+  // Outline pass
   for (const run of raw.surfaceRuns) {
     const from = run.from;
     const to = Math.min(raw.samples.length - 1, run.to - 1);
-    if (to <= from) continue;
-    const path = paths[run.surface];
-    for (let i = from; i <= to; i++) {
-      const sample = raw.samples[i];
-      const x = screenX(sample.x / state.scale);
-      const y = screenY(sample.y / state.scale);
-      if (i === from) {
-        path.moveTo(x, y);
-        all.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-        all.lineTo(x, y);
-      }
-    }
+    drawRibbon(from, to, 'rgba(5, 8, 4, 0.72)', undefined, 2.5);
+  }
+  // Surface fill pass
+  for (const run of raw.surfaceRuns) {
+    const from = run.from;
+    const to = Math.min(raw.samples.length - 1, run.to - 1);
+    const fill = run.surface === 'tarmac' ? '#9a9a92' : '#d8c39b';
+    drawRibbon(from, to, fill);
   }
 
-  c.lineCap = 'round';
-  c.lineJoin = 'round';
-  c.strokeStyle = 'rgba(5, 8, 4, 0.72)';
-  c.lineWidth = roadWidth + 4;
-  c.stroke(all);
-  c.strokeStyle = '#d8c39b';
-  c.lineWidth = roadWidth;
-  c.stroke(paths.gravel);
-  c.strokeStyle = '#9a9a92';
-  c.stroke(paths.tarmac);
-
-  // Thin centreline makes the driven line obvious at a glance.
+  // Centreline
+  c.beginPath();
+  for (let i = 0; i < raw.samples.length; i++) {
+    const p = toScreen(raw.samples[i]);
+    if (i === 0) c.moveTo(p.x, p.y); else c.lineTo(p.x, p.y);
+  }
   c.strokeStyle = 'rgba(30, 26, 18, 0.35)';
-  c.lineWidth = Math.max(1, roadWidth * 0.1);
-  c.stroke(all);
+  c.lineWidth = Math.max(1, ((state.halfWidth * 2) / state.scale) * cam.zoom * 0.08);
+  c.setLineDash([]);
+  c.stroke();
 }
 
 function drawSkeleton(): void {
