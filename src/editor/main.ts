@@ -1013,30 +1013,38 @@ function bindUi(): void {
   const tt = document.getElementById('tool-terrain'); if (tt) tt.addEventListener('click', () => setTool('terrain'));
   const pw = document.getElementById('point-w') as HTMLInputElement | null;
   const pwv = document.getElementById('point-w-val');
-  if (pw) pw.addEventListener('input', () => {
-    const v = Number(pw.value);
-    if (pwv) pwv.textContent = v.toFixed(1) + ' м';
-    if (state.selected !== null && state.points[state.selected]) {
-      pushUndo();
+  if (pw) {
+    pw.addEventListener('pointerdown', () => { if (state.selected !== null) pushUndo(); });
+    pw.addEventListener('input', () => {
+      const v = Number(pw.value);
+      if (pwv) pwv.textContent = v.toFixed(1) + ' м';
+      if (state.selected === null || !state.points[state.selected]) {
+        toast('Сначала выберите точку трассы для ширины сегмента.', true);
+        return;
+      }
       state.points[state.selected].width = v;
       state.dirty = true;
       refreshPreview();
-    }
-  });
+    });
+  }
   const demBtn = document.getElementById('btn-dem');
   if (demBtn) demBtn.addEventListener('click', () => { void pullDemHeights(); });
   const pz = document.getElementById('point-z') as HTMLInputElement | null;
   const pzv = document.getElementById('point-z-val');
-  if (pz) pz.addEventListener('input', () => {
-    const v = Number(pz.value);
-    if (pzv) pzv.textContent = v.toFixed(1) + ' м';
-    if (state.selected !== null && state.points[state.selected]) {
-      pushUndo();
+  if (pz) {
+    pz.addEventListener('pointerdown', () => { if (state.selected !== null) pushUndo(); });
+    pz.addEventListener('input', () => {
+      const v = Number(pz.value);
+      if (pzv) pzv.textContent = v.toFixed(1) + ' м';
+      if (state.selected === null || !state.points[state.selected]) {
+        toast('Сначала выберите точку трассы (инструмент Z↕ или клик по точке).', true);
+        return;
+      }
       state.points[state.selected].z = v;
       state.dirty = true;
       refreshPreview();
-    }
-  });
+    });
+  }
   const br = document.getElementById('brush-r') as HTMLInputElement | null;
   const brv = document.getElementById('brush-r-val');
   if (br) br.addEventListener('input', () => { state.brushRadius = Number(br.value); if (brv) brv.textContent = state.brushRadius + ' м'; });
