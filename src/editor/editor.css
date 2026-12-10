@@ -445,11 +445,17 @@ button:disabled {
 
 .range-row {
   gap: 7px;
+  flex-wrap: wrap;
+}
+
+.range-row .row-label {
+  flex: 1 0 100%;
 }
 
 .range-row input[type="range"] {
-  flex: 1 1 auto;
-  min-width: 40px;
+  flex: 1 1 80px;
+  min-width: 80px;
+  width: 100%;
   accent-color: var(--accent);
 }
 
