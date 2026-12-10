@@ -23,6 +23,8 @@ export interface HudUpdate {
   viewHeading: number;
   /** Active car redline for tacho coloring. */
   redlineRpm: number;
+  /** Current terrain altitude under car, metres. */
+  altitude?: number;
 }
 
 export interface ResultsData {
@@ -98,6 +100,7 @@ export class Hud {
       toast: byId('toast'),
       gripTotal: byId('grip-total'),
       gripCoef: byId('grip-coef'),
+      gripAlt: document.getElementById('grip-alt') as HTMLElement,
       gripSurface: byId('grip-surface'),
     };
 
@@ -173,6 +176,7 @@ export class Hud {
 
     this.updateNote(info.notes, info.s, info.finishS);
     this.updateGrip(info.car, info.grip, info.surfaceLabel);
+    if (this.els.gripAlt) this.els.gripAlt.textContent = `H: ${(info.altitude ?? 0).toFixed(1)} м`;
     this.drawMinimap(info);
   }
 

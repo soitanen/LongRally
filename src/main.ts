@@ -676,9 +676,11 @@ function hudInfo(gear: number) {
       cameraZoom: camera.zoom,
       viewHeading: camera.viewHeading,
       redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
+      altitude: 0,
     };
   }
   const params = surfaceParams(surface.surface);
+  const altitude = terrainHeightAt(track.terrain, car.x, car.y);
   return {
     car,
     s: query.s,
@@ -689,6 +691,7 @@ function hudInfo(gear: number) {
     gear,
     cpDone: nextCp,
     cpTotal: track.checkpoints.length,
+    altitude,
     notes: track.notes,
     finishS: track.finishS,
     cameraZoom: camera.zoom,
