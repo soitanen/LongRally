@@ -510,10 +510,14 @@ function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
 function preSimTraffic(t: Track, tc: TrafficCar, seconds: number): void {
   const dt = 1/30;
   const steps = Math.min(60*60*5, Math.floor(seconds / dt)); // cap
+  const wasStarted = tc.started;
+  tc.started = true;
   for (let i=0;i<steps;i++) {
     stepTrafficOne(t, tc, dt);
     if (tc.finished) break;
   }
+  // keep started as true for ahead cars (they are already on stage at player's GO)
+  tc.started = wasStarted || true;
 }
 
 function resetTrafficForRun(): void {
