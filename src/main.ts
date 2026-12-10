@@ -20,8 +20,9 @@ import {
   type CarDef,
   type CarInput,
   type CarSpec,
+  type CarState,
 } from './physics';
-import { Renderer } from './render';
+import { Renderer, type RenderTrafficCar } from './render';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
 import {
   generateCustomTrack,
@@ -64,6 +65,21 @@ const car = createCar(0, 0, 0);
 const camera = createCamera(0, 0, 10);
 setViewportHeight(camera, window.innerHeight);
 window.addEventListener('resize', () => setViewportHeight(camera, window.innerHeight));
+
+interface TrafficCar {
+  id: string;
+  name: string;
+  color: string;
+  car: CarState;
+  s: number;
+  finished: boolean;
+  /** Planned start offset relative to player start, seconds (negative = started earlier, ahead). */
+  startOffsetSec: number;
+  started: boolean;
+}
+let traffic: TrafficCar[] = [];
+
+const TRAFFIC_COLORS = ['#4aa3ff', '#f0c44a', '#7fd36a', '#d66ad1', '#ff8a5b', '#7ad7d0'];
 
 let query: TrackQuery | null = null;
 let surface: SurfaceInfo = { surface: 'gravel', onRoad: true, offset: 0 };
@@ -347,6 +363,210 @@ function showMenuNow(): void {
   hud.setHudVisible(false);
 }
 
+function trafficCarAtS(t: Track, s: number): { x:number; y:number; heading:number; index:number } {
+  const idx = indexAtS(t, s);
+  const sm = t.samples[idx];
+  return { x: sm.x, y: sm.y, heading: Math.atan2(sm.dirY, sm.dirX), index: idx };
+}
+
+function nearestS(t: Track, x: number, y: number, hintS: number): number {
+  // local search around hintS
+  const range = 120; // meters
+  let bestS = hintS;
+  let bestD = Infinity;
+  const step = 2;
+  for (let ds = -range; ds <= range; ds += step) {
+    const ss = clamp(hintS + ds, 0, t.length);
+    const sm = t.samples[indexAtS(t, ss)];
+    const dx = x - sm.x; const dy = y - sm.y;
+    // prefer lateral proximity to centerline sample
+    const d = dx*dx + dy*dy;
+    if (d < bestD) { bestD = d; bestS = ss; }
+  }
+  // refine
+  for (let ds = -step; ds <= step; ds += step/4) {
+    const ss = clamp(bestS + ds, 0, t.length);
+    const sm = t.samples[indexAtS(t, ss)];
+    const dx = x - sm.x; const dy = y - sm.y;
+    const d = dx*dx + dy*dy;
+    if (d < bestD) { bestD = d; bestS = ss; }
+  }
+  return bestS;
+}
+
+function makeTrafficForTrack(t: Track): TrafficCar[] {
+  const defs = CAR_DEFS.length ? CAR_DEFS : [getCarDef(getActiveCarId())];
+  const out: TrafficCar[] = [];
+  const offsets: number[] = [];
+  for (let i=1;i<=3;i++) offsets.push(-60*i); // ahead (started earlier)
+  for (let i=1;i<=2;i++) offsets.push(60*i);  // behind (start later)
+  offsets.forEach((off, n) => {
+    const def = defs[Math.floor(Math.random() * defs.length)];
+    const startS = Math.max(2, t.startS - 6);
+    const spawn = trafficCarAtS(t, startS);
+    const tc: TrafficCar = {
+      id: `ai-${n}-${Math.random().toString(36).slice(2,7)}`,
+      name: def.spec.name,
+      color: TRAFFIC_COLORS[n % TRAFFIC_COLORS.length],
+      car: createCar(spawn.x, spawn.y, spawn.heading),
+      s: startS,
+      finished: false,
+      startOffsetSec: off,
+      started: false,
+    };
+    // configure car spec by temporarily setting active def? simulateCar uses active spec global.
+    // We'll store def id and apply per-sim.
+    (tc as any).defId = def.id;
+    out.push(tc);
+  });
+  // Pre-simulate cars that started earlier so they are already on stage.
+  for (const tc of out) {
+    if (tc.startOffsetSec < 0) {
+      preSimTraffic(t, tc, -tc.startOffsetSec);
+      tc.started = true;
+    }
+  }
+  return out;
+}
+
+function aiControl(t: Track, tc: TrafficCar): CarInput {
+  const s = tc.s;
+  const sm = t.samples[indexAtS(t, s)];
+  // lookahead based on speed
+  const speed = Math.hypot(tc.car.vx, tc.car.vy);
+  const look = clamp(18 + speed * 1.2, 18, 70);
+  const target = t.samples[indexAtS(t, s + look)];
+  const target2 = t.samples[indexAtS(t, s + look * 0.45)];
+  // desired heading toward target point
+  const dx = target.x - tc.car.x;
+  const dy = target.y - tc.car.y;
+  const desired = Math.atan2(dy, dx);
+  const err = wrapAngle(desired - tc.car.heading);
+  // also consider road direction a bit
+  const roadDir = Math.atan2(sm.dirY, sm.dirX);
+  const roadErr = wrapAngle(roadDir - tc.car.heading);
+  const steerCmd = clamp((err * 1.4 + roadErr * 0.35) * (1.0 + speed*0.01), -1, 1);
+
+  // curvature estimate ahead
+  let curv = 0;
+  for (let d=8; d<=55; d+=8) {
+    const a = t.samples[indexAtS(t, s + d)];
+    const b = t.samples[indexAtS(t, s + d + 8)];
+    const ha = Math.atan2(a.dirY,a.dirX);
+    const hb = Math.atan2(b.dirY,b.dirX);
+    curv = Math.max(curv, Math.abs(wrapAngle(hb-ha)));
+  }
+  // approximate onRoad by offset
+  const nx = -sm.dirY, ny = sm.dirX;
+  const offset = (tc.car.x - sm.x) * nx + (tc.car.y - sm.y) * ny;
+  const onRoad = Math.abs(offset) <= sm.halfWidth + 0.5;
+  const surf = onRoad ? sm.surface : (Math.abs(offset) < sm.halfWidth + 4 ? 'grass' : 'forest');
+  const grip = surfaceParams(surf).grip;
+  // target speed
+  let targetSpeed = (22 + grip * 18) / (1 + curv * 8.5); // m/s
+  targetSpeed = clamp(targetSpeed, 8, 42);
+  if (!onRoad) targetSpeed *= 0.65;
+  const speedErr = targetSpeed - speed;
+  let throttle = clamp(speedErr * 0.12, 0, 1);
+  let brake = clamp(-speedErr * 0.10, 0, 1);
+  // don't brake and throttle together much
+  if (brake > 0.1) throttle = Math.min(throttle, 0.15);
+  // stability
+  if (Math.abs(err) > 0.55 && speed > 18) { brake = Math.max(brake, 0.25); throttle = Math.min(throttle, 0.2); }
+  return { throttle, brake, steer: steerCmd, handbrake: Math.abs(err) > 0.9 && speed > 20 };
+}
+
+function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
+  if (tc.finished || !tc.started) return;
+  // set car spec for physics globals
+  const defId = (tc as any).defId as string | undefined;
+  if (defId) setActiveCar(defId);
+  const ctrl = aiControl(t, tc);
+  const sm = t.samples[indexAtS(t, tc.s)];
+  const nx = -sm.dirY, ny = sm.dirX;
+  const offset = (tc.car.x - sm.x) * nx + (tc.car.y - sm.y) * ny;
+  const onRoad = Math.abs(offset) <= sm.halfWidth + 0.6;
+  const surfKind = onRoad ? sm.surface : (Math.abs(offset) < sm.halfWidth + 4 ? 'grass' : 'forest');
+  const grip = surfaceParams(surfKind);
+  const gradeForward = sampleSlopeForward(t, tc.car.x, tc.car.y, tc.car.heading);
+  simulateCar(tc.car, ctrl, grip, dt, { gradeForward });
+  (tc as any).lastBrake = ctrl.brake;
+  tc.s = nearestS(t, tc.car.x, tc.car.y, tc.s);
+  // keep roughly on road by soft correction
+  const sm2 = t.samples[indexAtS(t, tc.s)];
+  const nx2 = -sm2.dirY, ny2 = sm2.dirX;
+  const off2 = (tc.car.x - sm2.x) * nx2 + (tc.car.y - sm2.y) * ny2;
+  const maxOff = sm2.halfWidth + 2.5;
+  if (Math.abs(off2) > maxOff) {
+    const push = (Math.abs(off2) - maxOff) * 0.15;
+    const sign = off2 > 0 ? -1 : 1;
+    tc.car.x += nx2 * sign * push;
+    tc.car.y += ny2 * sign * push;
+    tc.car.vy *= 0.98;
+  }
+  if (tc.s >= t.finishS) tc.finished = true;
+}
+
+function preSimTraffic(t: Track, tc: TrafficCar, seconds: number): void {
+  const dt = 1/30;
+  const steps = Math.min(60*60*5, Math.floor(seconds / dt)); // cap
+  for (let i=0;i<steps;i++) {
+    stepTrafficOne(t, tc, dt);
+    if (tc.finished) break;
+  }
+}
+
+function resetTrafficForRun(): void {
+  if (!track) { traffic = []; return; }
+  traffic = makeTrafficForTrack(track);
+  // restore player's selected car after pre-sim may have changed active car
+  applyCarSelection(getActiveCarId());
+}
+
+function updateTraffic(dt: number): void {
+  if (!track) return;
+  const playerTime = elapsed; // seconds since player start
+  for (const tc of traffic) {
+    if (!tc.started && !tc.finished) {
+      if (playerTime >= tc.startOffsetSec) {
+        // spawn at start now
+        const startS = Math.max(2, track.startS - 6);
+        const spawn = trafficCarAtS(track, startS);
+        resetCar(tc.car, spawn.x, spawn.y, spawn.heading);
+        tc.s = startS;
+        tc.started = true;
+      } else {
+        continue;
+      }
+    }
+    // step with small fixed-ish slices for stability
+    let rem = dt;
+    const step = 1/60;
+    while (rem > 1e-6) {
+      const d = Math.min(step, rem);
+      stepTrafficOne(track, tc, d);
+      rem -= d;
+      if (tc.finished) break;
+    }
+  }
+  // restore player car spec
+  applyCarSelection(getActiveCarId());
+}
+
+function trafficRenderList(): RenderTrafficCar[] {
+  if (!track) return [];
+  const out: RenderTrafficCar[] = [];
+  for (const tc of traffic) {
+    if (!tc.started || tc.finished) continue;
+    const sm = track.samples[indexAtS(track, tc.s)];
+    const z = terrainHeightAt(track.terrain, tc.car.x, tc.car.y);
+    out.push({
+      x: tc.car.x, y: tc.car.y, z, heading: tc.car.heading,
+      steer: tc.car.steer, brake: (tc as any).lastBrake ?? 0, color: tc.color, name: tc.name,
+    });
+  }
+  return out;
+}
 function resetRun(): void {
   if (!track) return;
   const spawnIndex = indexAtS(track, Math.max(2, track.startS - 6));
@@ -367,6 +587,7 @@ function resetRun(): void {
   goTimer = 0;
   countdown = 0;
   controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  resetTrafficForRun();
   const focusZ = track ? terrainHeightAt(track.terrain, car.x, car.y) : 0;
   snapCamera(camera, car.x, car.y, car.heading, focusZ);
   camera.zoom = camera.baseZoom;
@@ -532,6 +753,7 @@ function update(dt: number): void {
       const gradeForward = sampleSlopeForward(track, car.x, car.y, car.heading);
       simulateCar(car, controls, grip, dt, { gradeForward });
       collideTrees();
+      updateTraffic(dt);
 
       if (goTimer > 0) {
         goTimer -= dt;
@@ -764,6 +986,7 @@ function render(): void {
     brake: controls.brake,
     handbrake: controls.handbrake,
     ghost: phase === 'running' || phase === 'paused' ? ghostPose : null,
+    traffic: (phase === 'running' || phase === 'paused' || phase === 'countdown' || phase === 'finished') ? trafficRenderList() : [],
     time: clock,
   });
 }

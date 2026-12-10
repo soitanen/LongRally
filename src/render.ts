@@ -33,6 +33,17 @@ interface GhostPose {
   heading: number;
 }
 
+export interface RenderTrafficCar {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  steer: number;
+  brake: number;
+  color: string;
+  name: string;
+}
+
 export interface RenderScene {
   car: CarState;
   camera: Camera;
@@ -43,6 +54,7 @@ export interface RenderScene {
   brake: number;
   handbrake: boolean;
   ghost: GhostPose | null;
+  traffic?: RenderTrafficCar[];
   time: number;
 }
 
@@ -198,6 +210,13 @@ export class Renderer {
 
     // Particles
     this.drawParticles3D(ctx, cam, track);
+
+    // Traffic cars (other rally cars). No collision with player.
+    if (scene.traffic) {
+      for (const t of scene.traffic) {
+        this.drawCar3D(ctx, cam, t.x, t.y, t.z, t.heading, t.steer, t.brake, false, time, t.color, t.name);
+      }
+    }
 
     // Ghost car
     if (ghost) {
@@ -692,6 +711,8 @@ export class Renderer {
     brake: number,
     ghost: boolean,
     time: number,
+    bodyColorOverride?: string,
+    label?: string,
   ): void {
     const base: Vec3 = { x, y, z };
     const yaw = heading;
@@ -747,8 +768,8 @@ export class Renderer {
       }
     };
 
-    const bodyColor = ghost ? 'rgba(160,220,235,0.45)' : '#d85a3a';
-    const cabinColor = ghost ? 'rgba(120,170,190,0.45)' : '#7fb6d6';
+    const bodyColor = ghost ? 'rgba(160,220,235,0.45)' : (bodyColorOverride ?? '#d85a3a');
+    const cabinColor = ghost ? 'rgba(120,170,190,0.45)' : (bodyColorOverride ? '#9fb7c9' : '#7fb6d6');
     const dark = ghost ? 'rgba(60,80,90,0.45)' : '#2a2f33';
 
     // shadow
@@ -828,6 +849,18 @@ export class Renderer {
       hl(1.82, 0.45, 0.62, '#ffe9a6');
       hl(-1.95, -0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
       hl(-1.95, 0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
+    }
+
+    if (label) {
+      const lp = cam.project(base.x, base.y, base.z + 2.2);
+      if (lp) {
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillText(label, lp.x + 1, lp.y + 1);
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.fillText(label, lp.x, lp.y);
+      }
     }
   }
 }
