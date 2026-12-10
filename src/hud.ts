@@ -411,30 +411,24 @@ export class Hud {
     const note = isFinish ? null : notes[idx];
     const next = !isFinish ? notes[idx + 1] : undefined;
 
-    let dir: 'L' | 'R' | 'F' = 'F';
-    let severity = '';
-    let distance = '';
-    let after = '';
+    let line = '';
     let color = 'var(--good)';
 
     if (!note) {
-      dir = 'F';
-      distance = `${Math.max(0, Math.round((finishS - s) / 10) * 10)} м`;
-      after = 'до финиша';
+      const toFinish = Math.max(0, Math.round((finishS - s) / 10) * 10);
+      line = `${toFinish} Финиш`;
+      color = 'var(--good)';
     } else {
-      const distM = Math.max(0, note.s - s);
-      dir = note.dir > 0 ? 'R' : 'L';
-      severity = String(note.severity);
-      if (distM < 4) distance = 'СЕЙЧАС';
-      else distance = `${Math.max(10, Math.round(distM / 10) * 10)} м`;
-
+      const distM = Math.max(0, Math.round((note.s - s) / 10) * 10);
+      const cur = `${note.dir > 0 ? 'Пр' : 'Лв'}${note.severity}`;
       if (next) {
         const exitS = note.s + (note.lengthM ?? 0);
         const gap = Math.max(0, Math.round((next.s - exitS) / 10) * 10);
-        const nextLabel = `${next.dir > 0 ? 'Пр' : 'Лв'}${next.severity}`;
-        after = gap > 0 ? `через ${gap} м ${nextLabel}` : `затем ${nextLabel}`;
+        const nxt = `${next.dir > 0 ? 'Пр' : 'Лв'}${next.severity}`;
+        line = `${distM} ${cur} ${gap} ${nxt}`;
       } else {
-        after = 'затем финиш';
+        const toFinish = Math.max(0, Math.round((finishS - (note.s + (note.lengthM ?? 0))) / 10) * 10);
+        line = `${distM} ${cur} ${toFinish} Финиш`;
       }
 
       color =
@@ -447,22 +441,17 @@ export class Hud {
               : '#8fe0a6';
     }
 
-    const key = `${dir}${severity}|${distance}|${after}|${idx}`;
+    const key = `${line}|${idx}`;
     if (key === this.lastNoteKey) return;
     this.lastNoteKey = key;
 
-    if (dir === 'F') {
-      this.els.noteDir.textContent = 'ПРЯМО';
-      this.els.noteSev.textContent = '';
-      this.els.noteChev.className = 'note-chev finish';
-    } else {
-      this.els.noteDir.textContent = dir === 'R' ? 'Пр' : 'Лв';
-      this.els.noteSev.textContent = severity;
-      this.els.noteChev.className = `note-chev ${dir === 'R' ? 'right' : 'left'}`;
-    }
-    this.els.noteDist.textContent = distance;
-    this.els.noteAfter.textContent = after;
-    this.els.noteChev.style.setProperty('--note-color', color);
+    // Arrow removed by request; keep single-line pace note format.
+    this.els.noteDir.textContent = '';
+    this.els.noteSev.textContent = '';
+    this.els.noteChev.className = 'note-chev finish';
+    this.els.noteChev.style.display = 'none';
+    this.els.noteDist.textContent = line;
+    this.els.noteAfter.textContent = '';
     this.hud.querySelector('.hud-note')?.setAttribute('style', `--note-color: ${color}`);
   }
 
