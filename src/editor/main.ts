@@ -454,10 +454,10 @@ function drawTerrainPaint(): void {
 
 function reliefColor(z:number, minZ:number, maxZ:number): string {
   const t = maxZ > minZ ? (z - minZ) / (maxZ - minZ) : 0.5;
-  const r = Math.round(40 + 180 * t);
-  const g = Math.round(120 + 80 * (1-Math.abs(t-0.5)*2));
-  const b = Math.round(220 - 160 * t);
-  return `rgba(${r},${g},${b},0.35)`;
+  const r = Math.round(50 + 170 * t);
+  const g = Math.round(90 + 120 * (1-Math.abs(t-0.5)*2));
+  const b = Math.round(210 - 170 * t);
+  return `rgba(${r},${g},${b},0.42)`;
 }
 
 function drawReliefOverlay(): void {
@@ -478,11 +478,10 @@ function drawReliefOverlay(): void {
       for (let col=0;col<dem.cols-1;col++){
         const z = Number(dem.heights[r*dem.cols+col] ?? 0);
         c.fillStyle = reliefColor(z, minZ, maxZ);
-        c.fillRect(dem.x0 + col*dem.cell, dem.y0 + r*dem.cell, dem.cell+0.5, dem.cell+0.5);
+        c.fillRect(dem.x0 + col*dem.cell, dem.y0 + r*dem.cell, dem.cell+0.8, dem.cell+0.8);
       }
     }
-    // contour lines every 10m
-    c.strokeStyle = 'rgba(255,255,255,0.25)';
+    c.strokeStyle = 'rgba(255,255,255,0.45)';
     c.lineWidth = 1 / cam.zoom;
     const step = 10;
     for (let level=Math.ceil(minZ/step)*step; level<=maxZ; level+=step){
@@ -492,33 +491,51 @@ function drawReliefOverlay(): void {
           const zr = Number(dem.heights[r*dem.cols+col+1] ?? 0);
           const zd = Number(dem.heights[(r+1)*dem.cols+col] ?? 0);
           const x=dem.x0+col*dem.cell, y=dem.y0+r*dem.cell;
-          if ((z<level)!==(zr<level)) { const t=(level-z)/((zr-z)||1); c.beginPath(); c.moveTo(x+t*dem.cell,y); c.lineTo(x+t*dem.cell,y+dem.cell*0.15); c.stroke(); }
-          if ((z<level)!==(zd<level)) { const t=(level-z)/((zd-z)||1); c.beginPath(); c.moveTo(x,y+t*dem.cell); c.lineTo(x+dem.cell*0.15,y+t*dem.cell); c.stroke(); }
+          if ((z<level)!==(zr<level)) { const t=(level-z)/((zr-z)||1); c.beginPath(); c.moveTo(x+t*dem.cell,y); c.lineTo(x+t*dem.cell,y+dem.cell*0.2); c.stroke(); }
+          if ((z<level)!==(zd<level)) { const t=(level-z)/((zd-z)||1); c.beginPath(); c.moveTo(x,y+t*dem.cell); c.lineTo(x+dem.cell*0.2,y+t*dem.cell); c.stroke(); }
         }
       }
     }
     c.restore();
-  }
-
-  // point height labels in height mode / when selected
-  if (state.tool === 'height' || state.selected !== null) {
+  } else if (state.points.some(p => Number.isFinite(p.z))) {
+    // Fallback: colorize by point heights when no DEM grid is available.
+    let minZ=Infinity,maxZ=-Infinity;
+    for (const p of state.points) { const z=Number(p.z ?? 0); if(!Number.isFinite(z)) continue; minZ=Math.min(minZ,z); maxZ=Math.max(maxZ,z); }
+    if (!Number.isFinite(minZ)) { minZ=0; maxZ=1; }
+    if (maxZ-minZ < 1) { maxZ=minZ+1; }
     c.save();
-    c.font = '11px sans-serif';
-    c.fillStyle = 'rgba(255,255,255,0.9)';
-    c.strokeStyle = 'rgba(0,0,0,0.6)';
-    c.lineWidth = 3;
-    for (let i=0;i<state.points.length;i++){
-      const p = state.points[i];
-      const z = Number.isFinite(p.z) ? Number(p.z) : 0;
-      if (state.tool !== 'height' && state.selected !== i) continue;
+    for (const p of state.points) {
+      const z = Number(p.z ?? 0);
       const sx = (p.x - cam.x) * cam.zoom + viewW/2;
       const sy = (p.y - cam.y) * cam.zoom + viewH/2;
-      const label = `${z.toFixed(1)}m`;
-      c.strokeText(label, sx+8, sy-8);
-      c.fillText(label, sx+8, sy-8);
+      const rad = Math.max(18, 26 * cam.zoom);
+      c.beginPath(); c.arc(sx, sy, rad, 0, Math.PI*2);
+      c.fillStyle = reliefColor(z, minZ, maxZ);
+      c.fill();
     }
     c.restore();
   }
+}
+
+function drawHeightLabels(): void {
+  if (state.tool !== 'height' && state.selected === null) return;
+  const c = ctx!;
+  c.save();
+  c.font = '11px sans-serif';
+  c.fillStyle = 'rgba(255,255,255,0.95)';
+  c.strokeStyle = 'rgba(0,0,0,0.75)';
+  c.lineWidth = 3;
+  for (let i=0;i<state.points.length;i++){
+    const p = state.points[i];
+    const z = Number.isFinite(p.z) ? Number(p.z) : 0;
+    if (state.tool !== 'height' && state.selected !== i) continue;
+    const sx = (p.x - cam.x) * cam.zoom + viewW/2;
+    const sy = (p.y - cam.y) * cam.zoom + viewH/2;
+    const label = `${z.toFixed(1)}m`;
+    c.strokeText(label, sx + 8, sy - 16);
+    c.fillText(label, sx + 8, sy - 16);
+  }
+  c.restore();
 }
 
 function drawScene(): void {
@@ -568,6 +585,7 @@ function drawScene(): void {
   if (preview) drawRoad(preview);
   drawSkeleton();
   if (preview) drawGates(preview);
+  drawHeightLabels();
   drawCalibration();
   updateRuler();
 }
