@@ -960,7 +960,8 @@ export class Renderer {
 
     flushFaces();
 
-    // headlights / taillights
+    // headlights / taillights (fallback only; detailed models provide their own lights)
+    const hasModelParts = !!(carModel && carModel.parts && carModel.parts.length);
     const hl = (lx:number, ly:number, lz:number, col:string) => {
       const p = cam.project(...(() => { const w=localToWorld(lx,ly,lz); return [w.x,w.y,w.z] as [number,number,number]; })());
       if (!p) return;
@@ -969,11 +970,11 @@ export class Renderer {
       ctx.arc(p.x, p.y, Math.max(1.5, p.scale * 0.05), 0, Math.PI*2);
       ctx.fill();
     };
-    if (!ghost) {
-      hl(1.82, -0.45, 0.62, '#ffe9a6');
-      hl(1.82, 0.45, 0.62, '#ffe9a6');
-      hl(-1.95, -0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
-      hl(-1.95, 0.5, 0.58, brake > 0.1 ? '#ff4a3a' : '#a83028');
+    if (!ghost && !hasModelParts) {
+      hl(1.82, -0.45, 0.62, resolveModelColor(carModel,'lightFront','#ffe9a6'));
+      hl(1.82, 0.45, 0.62, resolveModelColor(carModel,'lightFront','#ffe9a6'));
+      hl(-1.95, -0.5, 0.58, brake > 0.1 ? resolveModelColor(carModel,'lightRear','#ff4a3a') : '#a83028');
+      hl(-1.95, 0.5, 0.58, brake > 0.1 ? resolveModelColor(carModel,'lightRear','#ff4a3a') : '#a83028');
     }
 
     if (label) {
