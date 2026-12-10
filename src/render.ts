@@ -3,6 +3,8 @@ import type { Camera } from './camera';
 import type { CarState } from './physics';
 import type { DrivingSurface, Prop, Track, TrackQuery, Tree } from './track';
 import { indexAtS, terrainHeightAt, treesInRect } from './track';
+import type { CarModel, ModelPart, Vec3 as ModelVec3 } from './carModel';
+import { resolveModelColor } from './carModel';
 
 interface Particle {
   x: number;
@@ -42,6 +44,7 @@ export interface RenderTrafficCar {
   brake: number;
   color: string;
   name: string;
+  model?: CarModel;
 }
 
 export interface RenderScene {
@@ -56,6 +59,7 @@ export interface RenderScene {
   ghost: GhostPose | null;
   traffic?: RenderTrafficCar[];
   time: number;
+  carModel?: CarModel;
 }
 
 interface Vec3 { x: number; y: number; z: number; }
@@ -214,7 +218,7 @@ export class Renderer {
     // Traffic cars (other rally cars). No collision with player.
     if (scene.traffic) {
       for (const t of scene.traffic) {
-        this.drawCar3D(ctx, cam, t.x, t.y, t.z, t.heading, t.steer, t.brake, false, time, t.color, t.name);
+        this.drawCar3D(ctx, cam, t.x, t.y, t.z, t.heading, t.steer, t.brake, false, time, t.color, t.name, t.model);
       }
     }
 
@@ -226,7 +230,7 @@ export class Renderer {
 
     // Player car
     const carZ = terrainHeightAt(track.terrain, car.x, car.y);
-    this.drawCar3D(ctx, cam, car.x, car.y, carZ, car.heading, car.steer, scene.brake, false, time);
+    this.drawCar3D(ctx, cam, car.x, car.y, carZ, car.heading, car.steer, scene.brake, false, time, undefined, undefined, scene.carModel);
 
     // Subtle vignette
     const grad = ctx.createRadialGradient(width / 2, height * 0.55, Math.min(width, height) * 0.2, width / 2, height * 0.55, Math.max(width, height) * 0.75);
@@ -713,6 +717,7 @@ export class Renderer {
     time: number,
     bodyColorOverride?: string,
     label?: string,
+    model?: CarModel,
   ): void {
     const base: Vec3 = { x, y, z };
     const yaw = heading;
@@ -786,54 +791,199 @@ export class Renderer {
       }
     }
 
-    // wheels (as small boxes)
-    const wheelH = 0.55;
-    const wheelW = 0.32;
-    const wheelL = 0.62;
-    const axles = [-1.15, 1.15];
-    const sides = [-0.78, 0.78];
+    const drawPoly = (ptsWorld: Vec3[], color: string) => {
+      if (ptsWorld.length < 3) return;
+      const pts = ptsWorld.map((p0) => cam.project(p0.x, p0.y, p0.z));
+      if (pts.some((p0) => !p0)) return;
+      const pp = pts as Proj[];
+      ctx.beginPath();
+      ctx.moveTo(pp[0].x, pp[0].y);
+      for (let i = 1; i < pp.length; i++) ctx.lineTo(pp[i].x, pp[i].y);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.16)' : 'rgba(0,0,0,0.18)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    };
+
+    const drawCylinder = (cxL:number, cyL:number, czL:number, radius:number, length:number, axis:'x'|'y'|'z', segments:number, color:string, steerAng=0) => {
+      const segs = Math.max(6, Math.min(16, Math.floor(segments || 8)));
+      const half = length/2;
+      const ringA: Vec3[] = [];
+      const ringB: Vec3[] = [];
+      for (let i=0;i<segs;i++){
+        const ang=(i/segs)*Math.PI*2;
+        const r1=Math.cos(ang)*radius;
+        const r2=Math.sin(ang)*radius;
+        let pA:Vec3, pB:Vec3;
+        if (axis === 'y') {
+          const caa=Math.cos(steerAng), saa=Math.sin(steerAng);
+          const ax1=r1*caa-(-half)*saa, ay1=r1*saa+(-half)*caa;
+          const ax2=r1*caa-(half)*saa,  ay2=r1*saa+(half)*caa;
+          pA = localToWorld(cxL+ax1, cyL+ay1, czL+radius+r2);
+          pB = localToWorld(cxL+ax2, cyL+ay2, czL+radius+r2);
+        } else if (axis === 'x') {
+          pA = localToWorld(cxL-half, cyL+r1, czL+radius+r2);
+          pB = localToWorld(cxL+half, cyL+r1, czL+radius+r2);
+        } else {
+          pA = localToWorld(cxL+r1, cyL+r2, czL);
+          pB = localToWorld(cxL+r1, cyL+r2, czL+length);
+        }
+        ringA.push(pA); ringB.push(pB);
+      }
+      const faces: Vec3[][] = [];
+      for (let i=0;i<segs;i++){ const j=(i+1)%segs; faces.push([ringA[i],ringB[i],ringB[j],ringA[j]]); }
+      faces.push([...ringA].reverse());
+      faces.push([...ringB]);
+      const projFaces = faces.map((poly)=>{
+        const pts=poly.map(pt=>cam.project(pt.x,pt.y,pt.z));
+        if (pts.some(p0=>!p0)) return null;
+        const pp=pts as Proj[];
+        return {p:pp, zz:pp.reduce((acc,v)=>acc+v.z,0)/pp.length};
+      }).filter(Boolean) as Array<{p:Proj[];zz:number}>;
+      projFaces.sort((a,b)=>b.zz-a.zz);
+      for (const f of projFaces){ ctx.beginPath(); ctx.moveTo(f.p[0].x,f.p[0].y); for(let i=1;i<f.p.length;i++) ctx.lineTo(f.p[i].x,f.p[i].y); ctx.closePath(); ctx.fillStyle=color; ctx.fill(); ctx.strokeStyle=ghost?'rgba(200,240,255,0.12)':'rgba(0,0,0,0.2)'; ctx.lineWidth=1; ctx.stroke(); }
+    };
+
+    const drawWedge = (cxL:number,cyL:number,czL:number,sx:number,sy:number,sz:number,taper:any,color:string,topColor?:string) => {
+      const ptsL = [
+        {x:cxL-sx/2,y:cyL-sy/2,z:czL}, {x:cxL-sx/2,y:cyL-sy/2,z:czL+sz},
+        {x:cxL-sx/2,y:cyL+sy/2,z:czL}, {x:cxL-sx/2,y:cyL+sy/2,z:czL+sz},
+        {x:cxL+sx/2,y:cyL-sy/2,z:czL}, {x:cxL+sx/2,y:cyL-sy/2,z:czL+sz},
+        {x:cxL+sx/2,y:cyL+sy/2,z:czL}, {x:cxL+sx/2,y:cyL+sy/2,z:czL+sz},
+      ];
+      const amt = Math.max(0, Math.min(0.95, Number(taper?.amount ?? 0.4)));
+      const axis = taper?.axis === 'y' ? 'y' : 'x';
+      const side = taper?.side ?? 'top';
+      const mod = (p0:any) => {
+        const o = { ...p0 };
+        if (axis === 'x' && side === 'top') {
+          if (o.z > czL + sz*0.5 && o.x > cxL) {
+            const t = (o.x - (cxL - sx/2)) / sx;
+            o.z = czL + sz * (1 - t * amt);
+          }
+        } else if (axis === 'y' && side === 'top') {
+          if (o.z > czL + sz*0.5) { const t=Math.abs(o.y-cyL)/(sy/2||1); o.z = czL + sz*(1 - t*amt); }
+        } else if (axis === 'x' && side === 'bottom') {
+          if (o.z < czL + sz*0.5 && o.x > cxL) { const t=(o.x-(cxL-sx/2))/sx; o.z = czL + sz*t*amt; }
+        }
+        return localToWorld(o.x,o.y,o.z);
+      };
+      const corners = ptsL.map(mod);
+      const pts = corners.map((c) => cam.project(c.x, c.y, c.z));
+      if (pts.some((p0) => !p0)) return;
+      const pp = pts as Proj[];
+      const faces: number[][] = [[0,4,6,2],[1,3,7,5],[0,1,5,4],[2,6,7,3],[0,2,3,1],[4,5,7,6]];
+      const faceData = faces.map((idxs, faceIndex) => ({ idxs, zz: idxs.reduce((acc,i)=>acc+pp[i].z,0)/idxs.length, faceIndex })).sort((a,b)=>b.zz-a.zz);
+      for (const f of faceData) {
+        const poly = f.idxs.map((i)=>pp[i]);
+        ctx.beginPath(); ctx.moveTo(poly[0].x,poly[0].y); for(let i=1;i<poly.length;i++) ctx.lineTo(poly[i].x,poly[i].y); ctx.closePath();
+        ctx.fillStyle = (topColor && f.faceIndex===1) ? topColor : color;
+        ctx.fill(); ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)'; ctx.lineWidth=1; ctx.stroke();
+      }
+    };
+
+    const carModel = model;
+    if (carModel && carModel.parts && carModel.parts.length) {
+      // wheels from model.wheels if present
+      const mw = carModel.wheels;
+      if (mw) {
+        const wr = Number(mw.radius ?? carModel.wheelRadius ?? 0.30);
+        const ww = Number(mw.width ?? carModel.wheelWidth ?? 0.24);
+        const frontX = Number(mw.frontAxleX ?? ((carModel.wheelBase ?? 2.5) / 2));
+        const rearX = Number(mw.rearAxleX ?? -((carModel.wheelBase ?? 2.5) / 2));
+        const yOff = Number(mw.yOffset ?? (((carModel.width ?? 1.7) / 2) - ww * 0.1));
+        const segs = Number(mw.segments ?? 10);
+        const wColor = resolveModelColor(carModel, mw.color ?? 'wheel', dark);
+        const wheelDefs = [
+          { x: frontX, y: -yOff, steer: true },
+          { x: frontX, y: yOff, steer: true },
+          { x: rearX, y: -yOff, steer: false },
+          { x: rearX, y: yOff, steer: false },
+        ];
+        for (const w of wheelDefs) drawCylinder(w.x, w.y, 0, wr, ww, 'y', segs, wColor, w.steer ? steer*0.6 : 0);
+      }
+      // model parts
+      for (const part of carModel.parts) {
+        const col = resolveModelColor(carModel, (part as any).color, bodyColor);
+        if (part.type === 'box') {
+          drawBox(part.center.x, part.center.y, part.center.z, part.size.x, part.size.y, part.size.z, col, (part as any).topColor ? resolveModelColor(carModel, (part as any).topColor, col) : undefined);
+        } else if (part.type === 'cylinder') {
+          drawCylinder(part.center.x, part.center.y, part.center.z, part.radius, part.length, (part.axis ?? 'y') as any, part.segments ?? 8, col, 0);
+        } else if (part.type === 'wedge') {
+          drawWedge(part.center.x, part.center.y, part.center.z, part.size.x, part.size.y, part.size.z, (part as any).taper, col, (part as any).topColor ? resolveModelColor(carModel, (part as any).topColor, col) : undefined);
+        } else if (part.type === 'quad') {
+          drawPoly((part as any).points.map((pt:any)=>localToWorld(pt.x,pt.y,pt.z)), col);
+        } else if (part.type === 'tri') {
+          drawPoly((part as any).points.map((pt:any)=>localToWorld(pt.x,pt.y,pt.z)), col);
+        }
+      }
+      // lights (still simple markers)
+    } else {
+    // wheels (cylinders) - fallback uses model dimensions when available
+    const wheelRadius = Number(carModel?.wheels?.radius ?? carModel?.wheelRadius ?? 0.29);
+    const wheelWidth = Number(carModel?.wheels?.width ?? carModel?.wheelWidth ?? 0.28);
+    const frontAxle = Number(carModel?.wheels?.frontAxleX ?? ((carModel?.wheelBase ?? 2.5) / 2));
+    const rearAxle = Number(carModel?.wheels?.rearAxleX ?? -((carModel?.wheelBase ?? 2.5) / 2));
+    const yOff = Number(carModel?.wheels?.yOffset ?? (((carModel?.width ?? 1.72) / 2) - 0.08));
+    const axles = [rearAxle, frontAxle];
+    const sides = [-yOff, yOff];
     for (const ax of axles) {
       for (const side of sides) {
-        let wx = ax, wy = side;
-        // steer front wheels visually
-        if (ax > 0) {
-          // approximate by drawing rotated thin box as polygon
-          const sa = steer * 0.6;
-          const c = Math.cos(sa), s = Math.sin(sa);
-          const pts = [
-            [-wheelL/2,-wheelW/2],[wheelL/2,-wheelW/2],[wheelL/2,wheelW/2],[-wheelL/2,wheelW/2]
-          ].map(([px,py]) => {
-            const rxp = px*c - py*s;
-            const ryp = px*s + py*c;
-            return localToWorld(wx+rxp, wy+ryp, 0);
-          });
-          const topPts = [
-            [-wheelL/2,-wheelW/2],[wheelL/2,-wheelW/2],[wheelL/2,wheelW/2],[-wheelL/2,wheelW/2]
-          ].map(([px,py]) => {
-            const rxp = px*c - py*s;
-            const ryp = px*s + py*c;
-            return localToWorld(wx+rxp, wy+ryp, wheelH);
-          });
-          const pb = pts.map(v=>cam.project(v.x,v.y,v.z));
-          const pt = topPts.map(v=>cam.project(v.x,v.y,v.z));
-          if (!pb.some(p=>!p) && !pt.some(p=>!p)) {
-            const Ptb = pb as Proj[]; const Ptt = pt as Proj[];
-            ctx.fillStyle = dark;
-            // top
-            ctx.beginPath(); ctx.moveTo(Ptt[0].x,Ptt[0].y); for(let i=1;i<4;i++) ctx.lineTo(Ptt[i].x,Ptt[i].y); ctx.closePath(); ctx.fill();
-            // side
-            ctx.beginPath(); ctx.moveTo(Ptb[0].x,Ptb[0].y); ctx.lineTo(Ptb[1].x,Ptb[1].y); ctx.lineTo(Ptt[1].x,Ptt[1].y); ctx.lineTo(Ptt[0].x,Ptt[0].y); ctx.closePath(); ctx.fillStyle='#1c2023'; ctx.fill();
-          }
-        } else {
-          drawBox(wx, wy, 0, wheelL, wheelW, wheelH, dark);
+        const a = ax > 0 ? steer * 0.6 : 0;
+        const segs = 10;
+        const half = wheelWidth / 2;
+        const ringA: Vec3[] = [];
+        const ringB: Vec3[] = [];
+        for (let i = 0; i < segs; i++) {
+          const ang = (i / segs) * Math.PI * 2;
+          const rr = Math.cos(ang) * wheelRadius;
+          const rz = Math.sin(ang) * wheelRadius;
+          const caa = Math.cos(a), saa = Math.sin(a);
+          const lx1 = rr * caa - (-half) * saa;
+          const ly1 = rr * saa + (-half) * caa;
+          const lx2 = rr * caa - (half) * saa;
+          const ly2 = rr * saa + (half) * caa;
+          ringA.push(localToWorld(ax + lx1, side + ly1, wheelRadius + rz));
+          ringB.push(localToWorld(ax + lx2, side + ly2, wheelRadius + rz));
+        }
+        const faces: Vec3[][] = [];
+        for (let i = 0; i < segs; i++) { const j = (i + 1) % segs; faces.push([ringA[i], ringB[i], ringB[j], ringA[j]]); }
+        faces.push([...ringA].reverse());
+        faces.push([...ringB]);
+        const projFaces = faces.map((poly) => {
+          const pts = poly.map((pt) => cam.project(pt.x, pt.y, pt.z));
+          if (pts.some((p0) => !p0)) return null;
+          const pp = pts as Proj[];
+          return { p: pp, zz: pp.reduce((acc, v) => acc + v.z, 0) / pp.length };
+        }).filter(Boolean) as Array<{ p: Proj[]; zz: number }>;
+        projFaces.sort((a, b) => b.zz - a.zz);
+        for (const f of projFaces) {
+          ctx.beginPath();
+          ctx.moveTo(f.p[0].x, f.p[0].y);
+          for (let i = 1; i < f.p.length; i++) ctx.lineTo(f.p[i].x, f.p[i].y);
+          ctx.closePath();
+          ctx.fillStyle = dark;
+          ctx.fill();
+          ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.12)' : 'rgba(0,0,0,0.22)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
         }
       }
     }
 
     // body
-    drawBox(-0.1, 0, 0.32, 3.8, 1.55, 0.62, bodyColor, bodyColor);
+    const bodyL = Number(carModel?.length ?? 4.1);
+    const bodyW = Number(carModel?.width ?? 1.72) * 0.9;
+    const bodyH = 0.62;
+    const bodyZ = Number(carModel?.rideHeight ?? 0.22) + 0.10;
+    drawBox(-0.1, 0, bodyZ, bodyL * 0.9, bodyW, bodyH, bodyColor, bodyColor);
     // cabin
-    drawBox(-0.35, 0, 0.92, 1.5, 1.25, 0.7, cabinColor, '#9fd0ea');
+    const cabinH = Math.max(0.55, Number(carModel?.height ?? 1.45) - bodyZ - bodyH + 0.15);
+    drawBox(-0.25, 0, bodyZ + bodyH - 0.02, bodyL * 0.38, bodyW * 0.82, cabinH, cabinColor, resolveModelColor(carModel,'glass','#9fd0ea'));
+
+    }
 
     // headlights / taillights
     const hl = (lx:number, ly:number, lz:number, col:string) => {

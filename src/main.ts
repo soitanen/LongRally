@@ -23,6 +23,7 @@ import {
   type CarState,
 } from './physics';
 import { Renderer, type RenderTrafficCar } from './render';
+import { normalizeCarModel, type CarModel } from './carModel';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
 import {
   generateCustomTrack,
@@ -111,6 +112,8 @@ let customMetas: CustomTrackMeta[] = [];
 const bundledTrackIds = new Set<string>();
 
 const CAR_KEY = 'longrally.car.v1';
+const CAR_MODELS = new Map<string, CarModel>();
+function modelForCar(id: string): CarModel | undefined { return CAR_MODELS.get(id); }
 function loadSelectedCarId(): string {
   try { return localStorage.getItem(CAR_KEY) || ''; } catch { return ''; }
 }
@@ -188,6 +191,16 @@ async function loadCarCatalog(): Promise<void> {
         const name = typeof raw?.name === 'string' && raw.name ? raw.name : getCarDef(id).label;
         const label = typeof raw?.label === 'string' && raw.label ? raw.label : name;
         defs.push({ id, label, spec: normalizeCarSpec(raw, fallback, name) });
+        // Optional 3D model (same folder as car.json)
+        try {
+          const modelUrl = new URL(entry.replace(/car\.json$/i, 'model.json'), base);
+          const mr2 = await fetch(modelUrl, { cache: 'no-store' });
+          if (mr2.ok) {
+            const modelRaw = await mr2.json();
+            const model = normalizeCarModel(modelRaw);
+            if (model) CAR_MODELS.set(id, model);
+          }
+        } catch { /* model optional */ }
       } catch (err) {
         console.warn('[LongRally] car config skipped', entry, err);
       }
@@ -575,6 +588,7 @@ function trafficRenderList(): RenderTrafficCar[] {
     out.push({
       x: tc.car.x, y: tc.car.y, z, heading: tc.car.heading,
       steer: tc.car.steer, brake: (tc as any).lastBrake ?? 0, color: tc.color, name: tc.name,
+      model: modelForCar((tc as any).defId ?? ''),
     });
   }
   return out;
@@ -1000,6 +1014,7 @@ function render(): void {
     ghost: phase === 'running' || phase === 'paused' ? ghostPose : null,
     traffic: (phase === 'running' || phase === 'paused' || phase === 'countdown' || phase === 'finished') ? trafficRenderList() : [],
     time: clock,
+    carModel: modelForCar(getActiveCarId()),
   });
 }
 
