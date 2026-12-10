@@ -411,12 +411,12 @@ export class Hud {
     const note = isFinish ? null : notes[idx];
     const next = !isFinish ? notes[idx + 1] : undefined;
 
-    let line = '';
+    let html = '';
     let color = 'var(--good)';
 
     if (!note) {
       const toFinish = Math.max(0, Math.round((finishS - s) / 10) * 10);
-      line = `${toFinish} Финиш`;
+      html = `<span class="note-num">${toFinish}</span> <span class="note-num">Финиш</span>`;
       color = 'var(--good)';
     } else {
       const distM = Math.max(0, Math.round((note.s - s) / 10) * 10);
@@ -425,10 +425,10 @@ export class Hud {
         const exitS = note.s + (note.lengthM ?? 0);
         const gap = Math.max(0, Math.round((next.s - exitS) / 10) * 10);
         const nxt = `${next.dir > 0 ? 'Пр' : 'Лв'}${next.severity}`;
-        line = `${distM} ${cur} ${gap} ${nxt}`;
+        html = `<span class="note-num">${distM}</span> <span class="note-turn">${cur}</span> <span class="note-num">${gap}</span> <span class="note-turn">${nxt}</span>`;
       } else {
         const toFinish = Math.max(0, Math.round((finishS - (note.s + (note.lengthM ?? 0))) / 10) * 10);
-        line = `${distM} ${cur} ${toFinish} Финиш`;
+        html = `<span class="note-num">${distM}</span> <span class="note-turn">${cur}</span> <span class="note-num">${toFinish}</span> <span class="note-num">Финиш</span>`;
       }
 
       color =
@@ -441,7 +441,7 @@ export class Hud {
               : '#8fe0a6';
     }
 
-    const key = `${line}|${idx}`;
+    const key = `${html}|${idx}`;
     if (key === this.lastNoteKey) return;
     this.lastNoteKey = key;
 
@@ -450,7 +450,7 @@ export class Hud {
     this.els.noteSev.textContent = '';
     this.els.noteChev.className = 'note-chev finish';
     this.els.noteChev.style.display = 'none';
-    this.els.noteDist.textContent = line;
+    this.els.noteDist.innerHTML = html;
     this.els.noteAfter.textContent = '';
     this.hud.querySelector('.hud-note')?.setAttribute('style', `--note-color: ${color}`);
   }
