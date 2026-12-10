@@ -324,7 +324,13 @@ async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boole
     const record = bundledRecords.get(id) ?? await loadCustomTrack(id);
     if (!record) return false;
     const generated = generateCustomTrack(
-      { points: record.points, scale: record.scale, halfWidth: record.halfWidth, terrainPaint: (record as any).terrainPaint ?? [] },
+      {
+        points: record.points,
+        scale: record.scale,
+        halfWidth: record.halfWidth,
+        terrainPaint: (record as any).terrainPaint ?? [],
+        terrainDem: (record as any).terrainDem ?? undefined,
+      },
       { name: record.name, seed: record.seed, customId: record.id },
     );
     applyTrack(generated, returnToMenu);
