@@ -237,10 +237,11 @@ export class Hud {
         </div>
         <div class="custom-tracks">
           <div class="tracks-head">
-            <span>Мои трассы${options.customTracks.length ? ` · ${options.customTracks.length}` : ''}</span>
+            <span>Мои трассы${options.customTracks.length ? ` (${options.customTracks.length})` : ''}</span>
+            <button class="tracks-link" type="button" data-new-random>🎲 Случайная трасса</button>
             <button class="tracks-link" type="button" data-import-track>+ Загрузить файл трассы</button>
             <input type="file" id="import-track-file" accept=".json,.longrally-track.json,application/json" hidden />
-            <a class="tracks-link" href="./editor.html">+ Собрать свою</a>
+            <a class="tracks-link" href="./editor.html">+ Создать новую</a>
           </div>
           <div class="tracks-row">${chips}</div>
         </div>
@@ -259,6 +260,9 @@ export class Hud {
       </div>
     `;
 
+    this.overlay.querySelector<HTMLButtonElement>('[data-new-random]')?.addEventListener('click', () => {
+      this.overlay.dispatchEvent(new CustomEvent('newrandomtrack'));
+    });
     this.overlay.querySelector<HTMLButtonElement>('[data-import-track]')?.addEventListener('click', () => {
       (this.overlay.querySelector<HTMLInputElement>('#import-track-file'))?.click();
     });

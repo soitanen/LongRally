@@ -1080,6 +1080,10 @@ hud.overlay.addEventListener('importtrackfile', (event) => {
   if (file) void importTrackFile(file);
 });
 
+hud.overlay.addEventListener('newrandomtrack', () => {
+  newStage();
+});
+
 hud.overlay.addEventListener('pickcar', (event) => {
   const id = (event as CustomEvent<string>).detail;
   if (!id || id === getActiveCarId()) return;
