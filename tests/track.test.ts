@@ -18,9 +18,9 @@ for (const seed of seeds) {
   assert.ok(track.samples.some((s) => s.surface === 'tarmac'), `seed ${seed}: no tarmac`);
   assert.ok(track.trees.length > 1500, `seed ${seed}: too few trees (${track.trees.length})`);
   assert.ok(notes.length >= 18, `seed ${seed}: too few pace notes (${notes.length})`);
-  assert.ok(notes.every((n) => n.severity >= 1 && n.severity <= 6), `seed ${seed}: bad severity`);
+  assert.ok(notes.every((n) => n.severity >= 1 && n.severity <= 9), `seed ${seed}: bad severity`);
   assert.ok(notes.every((n, i) => i === 0 || n.s > notes[i - 1].s), `seed ${seed}: notes not sorted`);
-  assert.ok(notes.some((n) => n.severity >= 5), `seed ${seed}: stage has no tight corners`);
+  assert.ok(notes.some((n) => n.severity >= 7), `seed ${seed}: stage has no tight corners`);
 
   // The nearest-point query must resolve points sampled from the line itself.
   for (let i = 50; i < samples.length - 50; i += 137) {

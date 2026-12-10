@@ -706,11 +706,16 @@ export function extractNotes(samples: TrackSample[]): PaceNote[] {
 }
 
 function severityFor(radius: number): number {
-  if (radius < 28) return 6;
-  if (radius < 44) return 5;
-  if (radius < 68) return 4;
-  if (radius < 100) return 3;
-  if (radius < 155) return 2;
+  // 9 = самый крутой, 1 = самый быстрый (радиус > 200 м)
+  // Шкала близка к квадратичной по радиусу (скорость поворота ~ sqrt(R)).
+  if (radius < 15) return 9;
+  if (radius < 25) return 8;
+  if (radius < 35) return 7;
+  if (radius < 50) return 6;
+  if (radius < 70) return 5;
+  if (radius < 95) return 4;
+  if (radius < 130) return 3;
+  if (radius < 200) return 2;
   return 1;
 }
 

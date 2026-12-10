@@ -425,13 +425,22 @@ export class Hud {
       const distM = Math.max(0, note.s - s);
       dir = note.dir > 0 ? 'R' : 'L';
       severity = String(note.severity);
-      if (distM < 4) distance = 'ВХОД';
+      if (distM < 4) distance = 'СЕЙЧАС';
       else distance = `${Math.max(10, Math.round(distM / 10) * 10)} м`;
-      after = next ? `затем ${next.dir > 0 ? 'П' : 'Л'}${next.severity}` : 'затем финиш';
+
+      if (next) {
+        const exitS = note.s + (note.lengthM ?? 0);
+        const gap = Math.max(0, Math.round((next.s - exitS) / 10) * 10);
+        const nextLabel = `${next.dir > 0 ? 'Пр' : 'Лв'}${next.severity}`;
+        after = gap > 0 ? `через ${gap} м ${nextLabel}` : `затем ${nextLabel}`;
+      } else {
+        after = 'затем финиш';
+      }
+
       color =
-        note.severity >= 6
+        note.severity >= 7
           ? '#ff6b57'
-          : note.severity === 5
+          : note.severity >= 5
             ? '#ff9a4a'
             : note.severity >= 3
               ? '#ffd166'
@@ -447,7 +456,7 @@ export class Hud {
       this.els.noteSev.textContent = '';
       this.els.noteChev.className = 'note-chev finish';
     } else {
-      this.els.noteDir.textContent = dir === 'R' ? 'П' : 'Л';
+      this.els.noteDir.textContent = dir === 'R' ? 'Пр' : 'Лв';
       this.els.noteSev.textContent = severity;
       this.els.noteChev.className = `note-chev ${dir === 'R' ? 'right' : 'left'}`;
     }
