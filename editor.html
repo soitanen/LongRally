@@ -34,8 +34,9 @@
         <canvas id="editor-canvas"></canvas>
 
         <div class="tool-rail">
-          <button id="tool-trace" class="tool active" type="button" title="Трасса (1)">✎</button>
-          <button id="tool-calibrate" class="tool" type="button" title="Масштаб (2)">⇔</button>
+          <button id="tool-select" class="tool" type="button" title="Выделение (1)">◎</button>
+          <button id="tool-trace" class="tool active" type="button" title="Добавлять точки (2)">✎</button>
+          <button id="tool-calibrate" class="tool" type="button" title="Масштаб">⇔</button>
           <span class="rail-sep"></span>
           <button id="btn-undo" class="tool" type="button" title="Отменить (Ctrl+Z)">↶</button>
           <button id="btn-redo" class="tool" type="button" title="Вернуть (Ctrl+Y)">↷</button>
@@ -96,6 +97,19 @@
             <div id="stat-note" class="notice"></div>
           </section>
 
+          <section class="panel">
+            <h3>DEM / ширина сегмента</h3>
+            <label class="row range-row">
+              <span class="row-label">Ширина сегмента</span>
+              <input id="point-w" type="range" min="4" max="14" step="0.2" value="7.6" />
+              <b id="point-w-val">7.6 м</b>
+            </label>
+            <div class="row" style="gap:8px; margin-top:8px; display:flex; align-items:center;">
+              <button id="btn-dem" class="ghost" type="button" title="Подтянуть высоты из DEM (Terrarium tiles)">DEM высоты</button>
+              <span id="dem-status" class="row-label" style="opacity:.8;">DEM: —</span>
+            </div>
+            <div class="notice">1 — выделение/перетаскивание. 2 — добавление точек. 3 — высота дороги. 4 — рельеф (ЛКМ вверх, ПКМ вниз). Ширина задаётся для выбранной точки (сегмента).</div>
+          </section>
           <section class="panel">
             <h3>
               Мои трассы

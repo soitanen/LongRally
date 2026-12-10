@@ -1,3 +1,4 @@
+import { sampleDemHeights, imagePointToLatLon } from './dem';
 import './editor.css';
 import { clamp } from '../math';
 import {
@@ -31,7 +32,7 @@ import {
   metresPerPixel,
 } from './geo';
 
-type Tool = 'trace' | 'calibrate' | 'height' | 'terrain';
+type Tool = 'select' | 'trace' | 'calibrate' | 'height' | 'terrain';
 
 interface TerrainPaintPoint { x:number; y:number; z:number; r:number; }
 interface Snapshot {
@@ -40,6 +41,7 @@ interface Snapshot {
   halfWidth: number;
   calibrated: boolean;
   terrainPaint: TerrainPaintPoint[];
+  terrainDem: null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] };
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -103,6 +105,7 @@ const state = {
   hoverSegment: -1,
   dirty: false,
   terrainPaint: [] as TerrainPaintPoint[],
+  terrainDem: null as null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] },
   brushRadius: 25,
   brushStrength: 2,
 };
@@ -202,6 +205,65 @@ function refreshPreview(): void {
   updateStats();
   updateHint();
   updateEmptyState();
+}
+
+function syncPointEditors(): void {
+  const p = state.selected !== null ? state.points[state.selected] : null;
+  const pz = document.getElementById('point-z') as HTMLInputElement | null;
+  const pzv = document.getElementById('point-z-val');
+  const pw = document.getElementById('point-w') as HTMLInputElement | null;
+  const pwv = document.getElementById('point-w-val');
+  const z = p && Number.isFinite(p.z) ? Number(p.z) : 0;
+  const w = p && Number.isFinite(p.width) ? Number(p.width) : state.halfWidth * 2;
+  if (pz) pz.value = String(z);
+  if (pzv) pzv.textContent = z.toFixed(1) + ' м';
+  if (pw) pw.value = String(w);
+  if (pwv) pwv.textContent = Number(w).toFixed(1) + ' м';
+}
+
+async function pullDemHeights(): Promise<void> {
+  if (!state.geo) {
+    toast('DEM доступен для трассы со спутниковой привязкой (координаты).', true);
+    return;
+  }
+  if (state.points.length < 1) {
+    toast('Сначала нарисуйте трассу.', true);
+    return;
+  }
+  const status = document.getElementById('dem-status');
+  if (status) status.textContent = 'DEM: загрузка...';
+  try {
+    const samples = state.points.map((pt) => imagePointToLatLon(state.geo!, pt.x, pt.y));
+    const heights = await sampleDemHeights(samples, 14, (done, total) => {
+      if (status) status.textContent = `DEM: ${done}/${total}`;
+    });
+    pushUndo();
+    let ok = 0;
+    for (let i = 0; i < state.points.length; i++) {
+      const h = heights[i];
+      if (Number.isFinite(h as number)) { state.points[i].z = Number(h); ok++; }
+    }
+    // coarse DEM grid around points for terrain base
+    const margin = 120 / Math.max(0.1, state.scale); // px
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for (const p of state.points) { minX=Math.min(minX,p.x); minY=Math.min(minY,p.y); maxX=Math.max(maxX,p.x); maxY=Math.max(maxY,p.y); }
+    minX-=margin; minY-=margin; maxX+=margin; maxY+=margin;
+    const cellPx = 30 / Math.max(0.1, state.scale); // ~30m
+    const cols = Math.max(2, Math.ceil((maxX-minX)/cellPx)+1);
+    const rows = Math.max(2, Math.ceil((maxY-minY)/cellPx)+1);
+    const gridPts: Array<{lat:number;lon:number}> = [];
+    for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) gridPts.push(imagePointToLatLon(state.geo!, minX + c*cellPx, minY + r*cellPx));
+    const gridHeights = await sampleDemHeights(gridPts, 14, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
+    state.terrainDem = { x0:minX, y0:minY, cell:cellPx, cols, rows, heights: gridHeights.map(v => Number.isFinite(v as number) ? Number(v) : 0) };
+    state.dirty = true;
+    refreshPreview();
+    if (status) status.textContent = `DEM: ok (${ok}/${state.points.length})`;
+    toast(`DEM загружен: ${ok}/${state.points.length} точек трассы`);
+  } catch (err) {
+    console.warn(err);
+    if (status) status.textContent = 'DEM: ошибка';
+    toast('Не удалось загрузить DEM (CORS/сеть).', true);
+  }
 }
 
 function updateStats(): void {
@@ -724,6 +786,7 @@ function snapshot(): Snapshot {
     halfWidth: state.halfWidth,
     calibrated: state.calibrated,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
+    terrainDem: state.terrainDem ?? null,
   };
 }
 
@@ -736,11 +799,12 @@ function pushUndo(): void {
 }
 
 function applySnapshot(snap: Snapshot): void {
-  state.points = snap.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0 }));
+  state.points = snap.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0, width: Number.isFinite(point.width) ? Number(point.width) : undefined }));
   state.scale = snap.scale;
   state.halfWidth = snap.halfWidth;
   state.calibrated = snap.calibrated;
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
+  state.terrainDem = snap.terrainDem ? { ...snap.terrainDem, heights: [...snap.terrainDem.heights] } : null;
   state.selected = null;
   widthInput.value = String(state.halfWidth * 2);
   updateWidthLabel();
@@ -788,6 +852,7 @@ function setTool(tool: Tool): void {
     calB = null;
     calCursor = null;
   }
+  const sel = document.getElementById('tool-select'); if (sel) sel.classList.toggle('active', tool === 'select');
   byId('tool-trace').classList.toggle('active', tool === 'trace');
   byId('tool-calibrate').classList.toggle('active', tool === 'calibrate');
   canvas.classList.toggle('calibrating', tool === 'calibrate');
@@ -851,10 +916,25 @@ function bindUi(): void {
   byId('btn-undo').addEventListener('click', undo);
   byId('btn-redo').addEventListener('click', redo);
   byId('btn-fit').addEventListener('click', fitView);
+  const tsel = document.getElementById('tool-select'); if (tsel) tsel.addEventListener('click', () => setTool('select'));
   byId('tool-trace').addEventListener('click', () => setTool('trace'));
   byId('tool-calibrate').addEventListener('click', () => setTool('calibrate'));
   const th = document.getElementById('tool-height'); if (th) th.addEventListener('click', () => setTool('height'));
   const tt = document.getElementById('tool-terrain'); if (tt) tt.addEventListener('click', () => setTool('terrain'));
+  const pw = document.getElementById('point-w') as HTMLInputElement | null;
+  const pwv = document.getElementById('point-w-val');
+  if (pw) pw.addEventListener('input', () => {
+    const v = Number(pw.value);
+    if (pwv) pwv.textContent = v.toFixed(1) + ' м';
+    if (state.selected !== null && state.points[state.selected]) {
+      pushUndo();
+      state.points[state.selected].width = v;
+      state.dirty = true;
+      refreshPreview();
+    }
+  });
+  const demBtn = document.getElementById('btn-dem');
+  if (demBtn) demBtn.addEventListener('click', () => { void pullDemHeights(); });
   const pz = document.getElementById('point-z') as HTMLInputElement | null;
   const pzv = document.getElementById('point-z-val');
   if (pz) pz.addEventListener('input', () => {
@@ -1005,6 +1085,7 @@ function onPointerDown(event: PointerEvent): void {
   const index = hitPoint(pos.mx, pos.my);
   if (index >= 0) {
     state.selected = index;
+    syncPointEditors();
     drag = { index, moved: false };
     canvas.setPointerCapture(event.pointerId);
     updateSurfaceButtons();
@@ -1013,11 +1094,25 @@ function onPointerDown(event: PointerEvent): void {
     return;
   }
 
+  if (state.tool === 'select') {
+    // In select mode clicking empty space only clears selection.
+    state.selected = null;
+    syncPointEditors();
+    updateSurfaceButtons();
+    refreshPreview();
+    return;
+  }
+
+  if (state.tool !== 'trace') {
+    return;
+  }
+
   const insertAt = hitSegment(pos.mx, pos.my);
   if (insertAt >= 0) {
     pushUndo();
-    state.points.splice(insertAt, 0, { x: pos.x, y: pos.y, surface: state.surface });
+    state.points.splice(insertAt, 0, { x: pos.x, y: pos.y, surface: state.surface, z: 0, width: state.halfWidth * 2 });
     state.selected = insertAt;
+    syncPointEditors();
     refreshPreview();
     updateSurfaceButtons();
     return;
@@ -1025,8 +1120,9 @@ function onPointerDown(event: PointerEvent): void {
 
   if (!insideImage(pos.x, pos.y)) return;
   pushUndo();
-  state.points.push({ x: pos.x, y: pos.y, surface: state.surface });
+  state.points.push({ x: pos.x, y: pos.y, surface: state.surface, z: 0, width: state.halfWidth * 2 });
   state.selected = state.points.length - 1;
+  syncPointEditors();
   refreshPreview();
   updateSurfaceButtons();
 }
@@ -1131,17 +1227,21 @@ function onKeyDown(event: KeyboardEvent): void {
     return;
   }
   if (event.code === 'Digit1') {
-    setTool('trace');
+    setTool('select');
     return;
   }
   if (event.code === 'Digit2') {
-    setTool('calibrate');
+    setTool('trace');
+    return;
   }
   if (event.code === 'Digit3') {
     setTool('height');
   }
   if (event.code === 'Digit4') {
     setTool('terrain');
+  }
+  if (event.code === 'Digit5') {
+    setTool('calibrate');
   }
 }
 
@@ -1326,6 +1426,7 @@ async function showBasemap(): Promise<void> {
   state.imageH = 0;
   state.points = [];
   state.terrainPaint = [];
+  state.terrainDem = null;
   state.selected = null;
   state.hoverPoint = -1;
   state.hoverSegment = -1;
@@ -1428,8 +1529,9 @@ async function openSaved(id: string): Promise<void> {
     state.id = record.id;
     state.seed = record.seed;
     state.name = record.name;
-    state.points = record.points.map((point) => ({ ...point, z: Number.isFinite((point as any).z) ? Number((point as any).z) : 0 }));
+    state.points = record.points.map((point) => ({ ...point, z: Number.isFinite((point as any).z) ? Number((point as any).z) : 0, width: Number.isFinite((point as any).width) ? Number((point as any).width) : undefined }));
     state.terrainPaint = ((record as any).terrainPaint ?? []).map((p: any) => ({ x: Number(p.x), y: Number(p.y), z: Number(p.z), r: Number(p.r) }));
+    state.terrainDem = (record as any).terrainDem ?? null;
     state.scale = record.scale;
     state.halfWidth = record.halfWidth;
     state.geo = record.geo ? { ...record.geo } : null;
@@ -1533,6 +1635,7 @@ async function saveTrack(showToast = true): Promise<boolean> {
     halfWidth: state.halfWidth,
     geo: state.geo ? { ...state.geo } : null,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
+    terrainDem: state.terrainDem ?? null,
     image: state.imageBlob,
   };
   try {

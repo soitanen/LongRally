@@ -27,6 +27,7 @@ export interface CustomTrackGeo {
 }
 
 export interface TerrainPaintPoint { x: number; y: number; z: number; r: number; }
+export interface TerrainDemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights:number[]; }
 
 export interface CustomTrackGeometry {
   id: string;
@@ -39,6 +40,8 @@ export interface CustomTrackGeometry {
   geo?: CustomTrackGeo | null;
   /** Optional terrain height paint points (metres). */
   terrainPaint?: TerrainPaintPoint[];
+  /** Optional DEM base grid (image-pixel space, heights in metres). */
+  terrainDem?: TerrainDemGrid | null;
 }
 
 export interface CustomTrackImage {
@@ -128,6 +131,7 @@ export async function saveCustomTrack(track: CustomTrack): Promise<void> {
     halfWidth: track.halfWidth,
     geo: track.geo ?? null,
     terrainPaint: track.terrainPaint ?? [],
+    terrainDem: track.terrainDem ?? null,
   };
   tx.objectStore(META).put(meta);
   tx.objectStore(GEOMETRY).put(geometry);
@@ -164,6 +168,8 @@ export interface CustomTrackFile {
   imageDataUrl?: string | null;
   /** Optional terrain height paint points (metres). */
   terrainPaint?: TerrainPaintPoint[];
+  /** Optional DEM base grid (image-pixel space, heights in metres). */
+  terrainDem?: TerrainDemGrid | null;
 }
 
 function isPoint(value: unknown): value is CustomTrackPoint {
@@ -173,7 +179,8 @@ function isPoint(value: unknown): value is CustomTrackPoint {
     Number.isFinite(p.x) &&
     Number.isFinite(p.y) &&
     (p.surface === 'gravel' || p.surface === 'tarmac') &&
-    (p.z === undefined || Number.isFinite(p.z))
+    (p.z === undefined || Number.isFinite(p.z)) &&
+    (p.width === undefined || Number.isFinite(p.width))
   );
 }
 
@@ -195,6 +202,11 @@ function isGeo(value: unknown): value is CustomTrackGeo {
   );
 }
 
+function isDem(v: unknown): v is TerrainDemGrid {
+  if (!v || typeof v !== 'object') return false;
+  const g = v as any;
+  return Number.isFinite(g.x0) && Number.isFinite(g.y0) && Number.isFinite(g.cell) && Number.isFinite(g.cols) && Number.isFinite(g.rows) && Array.isArray(g.heights);
+}
 export function trackToFile(track: CustomTrack, imageDataUrl: string | null): CustomTrackFile {
   return {
     format: TRACK_FILE_FORMAT,
@@ -202,10 +214,11 @@ export function trackToFile(track: CustomTrack, imageDataUrl: string | null): Cu
     seed: track.seed,
     scale: track.scale,
     halfWidth: track.halfWidth,
-    points: track.points.map((p) => ({ x: p.x, y: p.y, surface: p.surface, z: Number.isFinite(p.z) ? Number(p.z) : 0 })),
+    points: track.points.map((p) => ({ x: p.x, y: p.y, surface: p.surface, z: Number.isFinite(p.z) ? Number(p.z) : 0, width: Number.isFinite(p.width) ? Number(p.width) : undefined })),
     geo: track.geo ? { ...track.geo } : null,
     imageDataUrl: imageDataUrl ?? null,
     terrainPaint: (track.terrainPaint ?? []).map((p) => ({ x: p.x, y: p.y, z: p.z, r: p.r })),
+    terrainDem: track.terrainDem ?? null,
   };
 }
 
@@ -219,6 +232,7 @@ export interface ParsedTrackFile {
   geo?: CustomTrackGeo | null;
   image: Blob | null;
   terrainPaint: TerrainPaintPoint[];
+  terrainDem: TerrainDemGrid | null;
 }
 
 export function parseTrackFile(text: string): ParsedTrackFile {
@@ -247,16 +261,18 @@ export function parseTrackFile(text: string): ParsedTrackFile {
   }
   const points = obj.points.map((p) => {
     if (!isPoint(p)) throw new Error('В файле трассы повреждены точки.');
-    return { x: Number(p.x), y: Number(p.y), surface: p.surface, z: Number.isFinite((p as any).z) ? Number((p as any).z) : 0 } as CustomTrackPoint;
+    const pp = p as any;
+    return { x: Number(pp.x), y: Number(pp.y), surface: pp.surface, z: Number.isFinite(pp.z) ? Number(pp.z) : 0, width: Number.isFinite(pp.width) ? Number(pp.width) : undefined } as CustomTrackPoint;
   });
   const geo = obj.geo == null ? null : isGeo(obj.geo) ? { zoom: obj.geo.zoom, lat: obj.geo.lat, lon: obj.geo.lon } : null;
   const terrainPaint = Array.isArray((obj as any).terrainPaint)
     ? ((obj as any).terrainPaint as unknown[]).filter(isPaint).map((p: any) => ({ x: Number(p.x), y: Number(p.y), z: Number(p.z), r: Number(p.r) }))
     : [];
+  const terrainDem = isDem((obj as any).terrainDem) ? (obj as any).terrainDem as TerrainDemGrid : null;
   const seed = Number.isFinite(obj.seed) ? Math.max(1, Math.floor(Number(obj.seed))) : 1 + Math.floor(Math.random() * 2_000_000_000);
   const imageDataUrl = typeof obj.imageDataUrl === 'string' && obj.imageDataUrl.startsWith('data:image/') ? obj.imageDataUrl : null;
   const id = typeof obj.id === 'string' && /^c[a-z0-9-]+$/i.test(obj.id) ? obj.id : undefined;
-  return { id, name, seed, points, scale, halfWidth, geo, image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null, terrainPaint };
+  return { id, name, seed, points, scale, halfWidth, geo, image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null, terrainPaint, terrainDem };
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {
