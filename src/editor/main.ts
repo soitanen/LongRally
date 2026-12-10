@@ -215,9 +215,9 @@ function syncPointEditors(): void {
   const pwv = document.getElementById('point-w-val');
   const z = p && Number.isFinite(p.z) ? Number(p.z) : 0;
   const w = p && Number.isFinite(p.width) ? Number(p.width) : state.halfWidth * 2;
-  if (pz) pz.value = String(z);
+  if (pz) { pz.value = String(z); pz.disabled = !p; }
   if (pzv) pzv.textContent = z.toFixed(1) + ' м';
-  if (pw) pw.value = String(w);
+  if (pw) { pw.value = String(w); pw.disabled = !p; }
   if (pwv) pwv.textContent = Number(w).toFixed(1) + ' м';
 }
 
