@@ -452,6 +452,75 @@ function drawTerrainPaint(): void {
   }
 }
 
+function reliefColor(z:number, minZ:number, maxZ:number): string {
+  const t = maxZ > minZ ? (z - minZ) / (maxZ - minZ) : 0.5;
+  const r = Math.round(40 + 180 * t);
+  const g = Math.round(120 + 80 * (1-Math.abs(t-0.5)*2));
+  const b = Math.round(220 - 160 * t);
+  return `rgba(${r},${g},${b},0.35)`;
+}
+
+function drawReliefOverlay(): void {
+  const show = (document.getElementById('show-relief') as HTMLInputElement | null)?.checked;
+  if (!show) return;
+  const dem = state.terrainDem;
+  const c = ctx!;
+  if (dem && dem.heights && dem.heights.length) {
+    let minZ=Infinity,maxZ=-Infinity;
+    for (const h of dem.heights) { const v=Number(h); if(!Number.isFinite(v)) continue; minZ=Math.min(minZ,v); maxZ=Math.max(maxZ,v); }
+    if (!Number.isFinite(minZ)) { minZ=0; maxZ=1; }
+    if (maxZ-minZ < 1) { maxZ = minZ+1; }
+    c.save();
+    c.translate(viewW / 2, viewH / 2);
+    c.scale(cam.zoom, cam.zoom);
+    c.translate(-cam.x, -cam.y);
+    for (let r=0;r<dem.rows-1;r++){
+      for (let col=0;col<dem.cols-1;col++){
+        const z = Number(dem.heights[r*dem.cols+col] ?? 0);
+        c.fillStyle = reliefColor(z, minZ, maxZ);
+        c.fillRect(dem.x0 + col*dem.cell, dem.y0 + r*dem.cell, dem.cell+0.5, dem.cell+0.5);
+      }
+    }
+    // contour lines every 10m
+    c.strokeStyle = 'rgba(255,255,255,0.25)';
+    c.lineWidth = 1 / cam.zoom;
+    const step = 10;
+    for (let level=Math.ceil(minZ/step)*step; level<=maxZ; level+=step){
+      for (let r=0;r<dem.rows-1;r++){
+        for (let col=0;col<dem.cols-1;col++){
+          const z = Number(dem.heights[r*dem.cols+col] ?? 0);
+          const zr = Number(dem.heights[r*dem.cols+col+1] ?? 0);
+          const zd = Number(dem.heights[(r+1)*dem.cols+col] ?? 0);
+          const x=dem.x0+col*dem.cell, y=dem.y0+r*dem.cell;
+          if ((z<level)!==(zr<level)) { const t=(level-z)/((zr-z)||1); c.beginPath(); c.moveTo(x+t*dem.cell,y); c.lineTo(x+t*dem.cell,y+dem.cell*0.15); c.stroke(); }
+          if ((z<level)!==(zd<level)) { const t=(level-z)/((zd-z)||1); c.beginPath(); c.moveTo(x,y+t*dem.cell); c.lineTo(x+dem.cell*0.15,y+t*dem.cell); c.stroke(); }
+        }
+      }
+    }
+    c.restore();
+  }
+
+  // point height labels in height mode / when selected
+  if (state.tool === 'height' || state.selected !== null) {
+    c.save();
+    c.font = '11px sans-serif';
+    c.fillStyle = 'rgba(255,255,255,0.9)';
+    c.strokeStyle = 'rgba(0,0,0,0.6)';
+    c.lineWidth = 3;
+    for (let i=0;i<state.points.length;i++){
+      const p = state.points[i];
+      const z = Number.isFinite(p.z) ? Number(p.z) : 0;
+      if (state.tool !== 'height' && state.selected !== i) continue;
+      const sx = (p.x - cam.x) * cam.zoom + viewW/2;
+      const sy = (p.y - cam.y) * cam.zoom + viewH/2;
+      const label = `${z.toFixed(1)}m`;
+      c.strokeText(label, sx+8, sy-8);
+      c.fillText(label, sx+8, sy-8);
+    }
+    c.restore();
+  }
+}
+
 function drawScene(): void {
   const c = ctx!;
   c.clearRect(0, 0, viewW, viewH);
@@ -494,6 +563,7 @@ function drawScene(): void {
   }
   c.restore();
 
+  drawReliefOverlay();
   drawTerrainPaint();
   if (preview) drawRoad(preview);
   drawSkeleton();
@@ -939,7 +1009,7 @@ function bindUi(): void {
   const pzv = document.getElementById('point-z-val');
   if (pz) pz.addEventListener('input', () => {
     const v = Number(pz.value);
-    if (pzv) pzv.textContent = v.toFixed(1) + ' ?';
+    if (pzv) pzv.textContent = v.toFixed(1) + ' м';
     if (state.selected !== null && state.points[state.selected]) {
       pushUndo();
       state.points[state.selected].z = v;
@@ -949,10 +1019,12 @@ function bindUi(): void {
   });
   const br = document.getElementById('brush-r') as HTMLInputElement | null;
   const brv = document.getElementById('brush-r-val');
-  if (br) br.addEventListener('input', () => { state.brushRadius = Number(br.value); if (brv) brv.textContent = state.brushRadius + ' ?'; });
+  if (br) br.addEventListener('input', () => { state.brushRadius = Number(br.value); if (brv) brv.textContent = state.brushRadius + ' м'; });
   const bs = document.getElementById('brush-s') as HTMLInputElement | null;
   const bsv = document.getElementById('brush-s-val');
-  if (bs) bs.addEventListener('input', () => { state.brushStrength = Number(bs.value); if (bsv) bsv.textContent = state.brushStrength.toFixed(1) + ' ?'; });
+  if (bs) bs.addEventListener('input', () => { state.brushStrength = Number(bs.value); if (bsv) bsv.textContent = state.brushStrength.toFixed(1) + ' м'; });
+  const showRelief = document.getElementById('show-relief') as HTMLInputElement | null;
+  if (showRelief) showRelief.addEventListener('change', () => { /* redraw */ drawScene(); });
   byId('btn-refresh').addEventListener('click', () => void refreshTracks());
   updateHistoryButtons();
 
@@ -1239,6 +1311,10 @@ function onKeyDown(event: KeyboardEvent): void {
   }
   if (event.code === 'Digit4') {
     setTool('terrain');
+  }
+  if (event.code === 'KeyZ') {
+    setTool('height');
+    return;
   }
   if (event.code === 'Digit5') {
     setTool('calibrate');

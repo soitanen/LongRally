@@ -33,15 +33,17 @@
       <main id="stage">
         <canvas id="editor-canvas"></canvas>
 
-        <div class="tool-rail">
-          <button id="tool-select" class="tool" type="button" title="Выделение (1)">◎</button>
-          <button id="tool-trace" class="tool active" type="button" title="Добавлять точки (2)">✎</button>
-          <button id="tool-calibrate" class="tool" type="button" title="Масштаб">⇔</button>
+                <div class="tool-rail">
+          <button id="tool-select" class="tool" type="button" title="Выделение / перетаскивание (1)">◎</button>
+          <button id="tool-trace" class="tool active" type="button" title="Добавлять точки трассы (2)">✎</button>
+          <button id="tool-calibrate" class="tool" type="button" title="Масштаб (5)">↔</button>
+          <button id="tool-height" class="tool" type="button" title="Высота дороги: выбрать точку и задать Z (3)">Z↕</button>
+          <button id="tool-terrain" class="tool" type="button" title="Рельеф кистью: ЛКМ вверх, ПКМ вниз (4)">⛰</button>
           <span class="rail-sep"></span>
           <button id="btn-undo" class="tool" type="button" title="Отменить (Ctrl+Z)">↶</button>
-          <button id="btn-redo" class="tool" type="button" title="Вернуть (Ctrl+Y)">↷</button>
+          <button id="btn-redo" class="tool" type="button" title="Повторить (Ctrl+Y)">↷</button>
           <span class="rail-sep"></span>
-          <button id="btn-fit" class="tool" type="button" title="Показать весь снимок (F)">⤢</button>
+          <button id="btn-fit" class="tool" type="button" title="Показать всё (F)">□</button>
         </div>
 
         <div id="geo-attrib" class="geo-attrib hidden">© Esri, Maxar, Earthstar Geographics</div>
@@ -97,7 +99,30 @@
             <div id="stat-note" class="notice"></div>
           </section>
 
-          <section class="panel">
+                    <section class="panel">
+            <h3>Высота / рельеф</h3>
+            <label class="row range-row">
+              <span class="row-label">Высота точки (Z)</span>
+              <input id="point-z" type="range" min="-80" max="80" step="0.5" value="0" />
+              <b id="point-z-val">0.0 м</b>
+            </label>
+            <label class="row range-row">
+              <span class="row-label">Кисть: радиус</span>
+              <input id="brush-r" type="range" min="5" max="120" step="1" value="25" />
+              <b id="brush-r-val">25 м</b>
+            </label>
+            <label class="row range-row">
+              <span class="row-label">Кисть: сила</span>
+              <input id="brush-s" type="range" min="0.5" max="15" step="0.5" value="2" />
+              <b id="brush-s-val">2.0 м</b>
+            </label>
+            <label class="row" style="margin-top:8px; display:flex; gap:8px; align-items:center;">
+              <input id="show-relief" type="checkbox" checked />
+              <span class="row-label">Показать рельеф (цвет)</span>
+            </label>
+            <div class="notice">1 — выделение, 2 — добавить точки, 3 — высота точки (клик по точке + ползунок Z), 4 — кисть рельефа (ЛКМ вверх, ПКМ вниз).</div>
+          </section>
+<section class="panel">
             <h3>DEM / ширина сегмента</h3>
             <label class="row range-row">
               <span class="row-label">Ширина сегмента</span>
