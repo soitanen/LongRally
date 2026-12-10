@@ -528,13 +528,15 @@ function preSimTraffic(t: Track, tc: TrafficCar, seconds: number): void {
 
 function resetTrafficForRun(): void {
   if (!track) { traffic = []; return; }
+  const playerCarId = getActiveCarId();
   traffic = makeTrafficForTrack(track);
   // restore player's selected car after pre-sim may have changed active car
-  applyCarSelection(getActiveCarId());
+  setActiveCar(playerCarId);
 }
 
 function updateTraffic(dt: number): void {
   if (!track) return;
+  const playerCarId = getActiveCarId();
   const playerTime = elapsed; // seconds since player start
   for (const tc of traffic) {
     if (!tc.started && !tc.finished) {
@@ -559,8 +561,8 @@ function updateTraffic(dt: number): void {
       if (tc.finished) break;
     }
   }
-  // restore player car spec
-  applyCarSelection(getActiveCarId());
+  // restore player car spec (do not overwrite saved selection)
+  setActiveCar(playerCarId);
 }
 
 function trafficRenderList(): RenderTrafficCar[] {
