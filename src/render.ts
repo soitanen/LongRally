@@ -730,8 +730,33 @@ export class Renderer {
       z: base.z + lz,
     });
 
+    type FaceDraw = { z:number; pts:Proj[]; fill:string; stroke:string; lineWidth:number };
+    const faceQueue: FaceDraw[] = [];
+    const queuePoly = (ptsWorld: Vec3[], fill: string, stroke = ghost ? 'rgba(200,240,255,0.16)' : 'rgba(0,0,0,0.18)', lineWidth = 1) => {
+      if (ptsWorld.length < 3) return;
+      const pts = ptsWorld.map((p0) => cam.project(p0.x, p0.y, p0.z));
+      if (pts.some((p0) => !p0)) return;
+      const pp = pts as Proj[];
+      const z = pp.reduce((acc,v)=>acc+v.z,0)/pp.length;
+      faceQueue.push({ z, pts: pp, fill, stroke, lineWidth });
+    };
+    const flushFaces = () => {
+      faceQueue.sort((a,b)=>b.z-a.z);
+      for (const f of faceQueue) {
+        ctx.beginPath();
+        ctx.moveTo(f.pts[0].x, f.pts[0].y);
+        for (let i=1;i<f.pts.length;i++) ctx.lineTo(f.pts[i].x, f.pts[i].y);
+        ctx.closePath();
+        ctx.fillStyle = f.fill;
+        ctx.fill();
+        ctx.strokeStyle = f.stroke;
+        ctx.lineWidth = f.lineWidth;
+        ctx.stroke();
+      }
+      faceQueue.length = 0;
+    };
+
     const drawBox = (cxL: number, cyL: number, czL: number, sx: number, sy: number, sz: number, color: string, topColor?: string) => {
-      // 8 corners
       const corners: Vec3[] = [];
       for (const dx of [-sx / 2, sx / 2]) {
         for (const dy of [-sy / 2, sy / 2]) {
@@ -743,33 +768,18 @@ export class Renderer {
       const pts = corners.map((c) => cam.project(c.x, c.y, c.z));
       if (pts.some((p) => !p)) return;
       const p = pts as Proj[];
-      // faces by indices (box corner order from loops: (-x,-y,0),(-x,-y,sz),(-x,y,0),(-x,y,sz),(x,-y,0),(x,-y,sz),(x,y,0),(x,y,sz))
-      const faces: number[][] = [
-        [0, 4, 6, 2], // bottom
-        [1, 5, 7, 3], // top
-        [0, 1, 5, 4], // side -y
-        [2, 3, 7, 6], // side +y
-        [0, 1, 3, 2], // rear -x
-        [4, 5, 7, 6], // front +x
+      const faces: Array<{idxs:number[]; fill:string}> = [
+        { idxs:[0, 4, 6, 2], fill: color }, // bottom
+        { idxs:[1, 3, 7, 5], fill: topColor ?? color }, // top
+        { idxs:[0, 1, 5, 4], fill: color }, // -y
+        { idxs:[2, 6, 7, 3], fill: color }, // +y
+        { idxs:[0, 2, 3, 1], fill: color }, // rear -x
+        { idxs:[4, 5, 7, 6], fill: color }, // front +x
       ];
-      // painter: draw far faces first by avg z
-      const faceData = faces.map((idxs) => {
-        const zz = idxs.reduce((acc, i) => acc + p[i].z, 0) / idxs.length;
-        return { idxs, zz };
-      }).sort((a, b) => b.zz - a.zz);
-
-      for (const f of faceData) {
+      for (const f of faces) {
         const poly = f.idxs.map((i) => p[i]);
-        ctx.beginPath();
-        ctx.moveTo(poly[0].x, poly[0].y);
-        for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-        ctx.closePath();
-        ctx.fillStyle = (topColor && f === faceData[faceData.length - 1]) ? topColor : color;
-        // simple shading by face normal-ish using index
-        ctx.fill();
-        ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        const z = poly.reduce((acc,v)=>acc+v.z,0)/poly.length;
+        faceQueue.push({ z, pts: poly, fill: f.fill, stroke: ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)', lineWidth: 1 });
       }
     };
 
@@ -792,19 +802,7 @@ export class Renderer {
     }
 
     const drawPoly = (ptsWorld: Vec3[], color: string) => {
-      if (ptsWorld.length < 3) return;
-      const pts = ptsWorld.map((p0) => cam.project(p0.x, p0.y, p0.z));
-      if (pts.some((p0) => !p0)) return;
-      const pp = pts as Proj[];
-      ctx.beginPath();
-      ctx.moveTo(pp[0].x, pp[0].y);
-      for (let i = 1; i < pp.length; i++) ctx.lineTo(pp[i].x, pp[i].y);
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.16)' : 'rgba(0,0,0,0.18)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      queuePoly(ptsWorld, color);
     };
 
     const drawCylinder = (cxL:number, cyL:number, czL:number, radius:number, length:number, axis:'x'|'y'|'z', segments:number, color:string, steerAng=0) => {
@@ -836,14 +834,7 @@ export class Renderer {
       for (let i=0;i<segs;i++){ const j=(i+1)%segs; faces.push([ringA[i],ringB[i],ringB[j],ringA[j]]); }
       faces.push([...ringA].reverse());
       faces.push([...ringB]);
-      const projFaces = faces.map((poly)=>{
-        const pts=poly.map(pt=>cam.project(pt.x,pt.y,pt.z));
-        if (pts.some(p0=>!p0)) return null;
-        const pp=pts as Proj[];
-        return {p:pp, zz:pp.reduce((acc,v)=>acc+v.z,0)/pp.length};
-      }).filter(Boolean) as Array<{p:Proj[];zz:number}>;
-      projFaces.sort((a,b)=>b.zz-a.zz);
-      for (const f of projFaces){ ctx.beginPath(); ctx.moveTo(f.p[0].x,f.p[0].y); for(let i=1;i<f.p.length;i++) ctx.lineTo(f.p[i].x,f.p[i].y); ctx.closePath(); ctx.fillStyle=color; ctx.fill(); ctx.strokeStyle=ghost?'rgba(200,240,255,0.12)':'rgba(0,0,0,0.2)'; ctx.lineWidth=1; ctx.stroke(); }
+      for (const poly of faces) queuePoly(poly, color, ghost?'rgba(200,240,255,0.12)':'rgba(0,0,0,0.2)', 1);
     };
 
     const drawWedge = (cxL:number,cyL:number,czL:number,sx:number,sy:number,sz:number,taper:any,color:string,topColor?:string) => {
@@ -875,12 +866,11 @@ export class Renderer {
       if (pts.some((p0) => !p0)) return;
       const pp = pts as Proj[];
       const faces: number[][] = [[0,4,6,2],[1,3,7,5],[0,1,5,4],[2,6,7,3],[0,2,3,1],[4,5,7,6]];
-      const faceData = faces.map((idxs, faceIndex) => ({ idxs, zz: idxs.reduce((acc,i)=>acc+pp[i].z,0)/idxs.length, faceIndex })).sort((a,b)=>b.zz-a.zz);
-      for (const f of faceData) {
-        const poly = f.idxs.map((i)=>pp[i]);
-        ctx.beginPath(); ctx.moveTo(poly[0].x,poly[0].y); for(let i=1;i<poly.length;i++) ctx.lineTo(poly[i].x,poly[i].y); ctx.closePath();
-        ctx.fillStyle = (topColor && f.faceIndex===1) ? topColor : color;
-        ctx.fill(); ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)'; ctx.lineWidth=1; ctx.stroke();
+      for (let fi=0; fi<faces.length; fi++) {
+        const idxs = faces[fi];
+        const poly = idxs.map((i)=>pp[i]);
+        const z = poly.reduce((acc,v)=>acc+v.z,0)/poly.length;
+        faceQueue.push({ z, pts: poly, fill: (topColor && fi===1) ? topColor : color, stroke: ghost ? 'rgba(200,240,255,0.18)' : 'rgba(0,0,0,0.18)', lineWidth: 1 });
       }
     };
 
@@ -952,24 +942,7 @@ export class Renderer {
         for (let i = 0; i < segs; i++) { const j = (i + 1) % segs; faces.push([ringA[i], ringB[i], ringB[j], ringA[j]]); }
         faces.push([...ringA].reverse());
         faces.push([...ringB]);
-        const projFaces = faces.map((poly) => {
-          const pts = poly.map((pt) => cam.project(pt.x, pt.y, pt.z));
-          if (pts.some((p0) => !p0)) return null;
-          const pp = pts as Proj[];
-          return { p: pp, zz: pp.reduce((acc, v) => acc + v.z, 0) / pp.length };
-        }).filter(Boolean) as Array<{ p: Proj[]; zz: number }>;
-        projFaces.sort((a, b) => b.zz - a.zz);
-        for (const f of projFaces) {
-          ctx.beginPath();
-          ctx.moveTo(f.p[0].x, f.p[0].y);
-          for (let i = 1; i < f.p.length; i++) ctx.lineTo(f.p[i].x, f.p[i].y);
-          ctx.closePath();
-          ctx.fillStyle = dark;
-          ctx.fill();
-          ctx.strokeStyle = ghost ? 'rgba(200,240,255,0.12)' : 'rgba(0,0,0,0.22)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
+        for (const poly of faces) queuePoly(poly, dark, ghost ? 'rgba(200,240,255,0.12)' : 'rgba(0,0,0,0.22)', 1);
       }
     }
 
@@ -984,6 +957,8 @@ export class Renderer {
     drawBox(-0.25, 0, bodyZ + bodyH - 0.02, bodyL * 0.38, bodyW * 0.82, cabinH, cabinColor, resolveModelColor(carModel,'glass','#9fd0ea'));
 
     }
+
+    flushFaces();
 
     // headlights / taillights
     const hl = (lx:number, ly:number, lz:number, col:string) => {
