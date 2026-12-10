@@ -22,11 +22,11 @@
         <div class="top-actions">
           <button id="btn-image" class="ghost" type="button">Снимок</button>
           <button id="btn-import" class="ghost" type="button">Импорт</button>
-          <button id="btn-export" class="ghost" type="button">Экспорт</button>
+          <button id="btn-export" class="ghost" type="button" title="Скачать трассу в JSON-файл">Экспорт</button>
           <button id="btn-new" class="ghost" type="button">Новая</button>
-          <button id="btn-save" class="primary" type="button">Сохранить</button>
-          <button id="btn-play" class="accent" type="button">Играть ▶</button>
-          <a class="ghost back" href="./index.html">В игру</a>
+          <button id="btn-save" class="primary" type="button" title="Сохранить в браузере (Мои трассы)">Сохранить</button>
+          <button id="btn-play" class="accent" type="button" title="Сохранить и запустить эту трассу">Играть</button>
+          <a class="ghost back" href="./index.html" title="Вернуться в меню игры без запуска этой трассы">В меню</a>
         </div>
       </header>
 
@@ -49,7 +49,7 @@
         <div id="geo-attrib" class="geo-attrib hidden">© Esri, Maxar, Earthstar Geographics</div>
 
         <div class="canvas-foot">
-          <div id="canvas-hint" class="hint">Загрузите спутниковый снимок и обведите дорогу</div>
+          <div id="canvas-hint" class="hint">Откройте спутник по координатам или загрузите снимок и обведите трассу</div>
           <div id="ruler" class="ruler">
             <span id="ruler-bar"></span>
             <span id="ruler-label">100 м</span>
@@ -92,8 +92,8 @@
             </label>
             <div class="stats">
               <div><b id="stat-length">0 м</b><span>длина</span></div>
-              <div><b id="stat-notes">0</b><span>поворотов</span></div>
-              <div><b id="stat-points">0</b><span>точек</span></div>
+              <div><b id="stat-notes">0</b><span>пейсноуты</span></div>
+              <div><b id="stat-points">0</b><span>точки</span></div>
               <div><b id="stat-scale">—</b><span>масштаб</span></div>
             </div>
             <div id="stat-note" class="notice"></div>

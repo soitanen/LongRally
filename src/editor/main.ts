@@ -943,6 +943,8 @@ function setTool(tool: Tool): void {
   const sel = document.getElementById('tool-select'); if (sel) sel.classList.toggle('active', tool === 'select');
   byId('tool-trace').classList.toggle('active', tool === 'trace');
   byId('tool-calibrate').classList.toggle('active', tool === 'calibrate');
+  const th = document.getElementById('tool-height'); if (th) th.classList.toggle('active', tool === 'height');
+  const tt = document.getElementById('tool-terrain'); if (tt) tt.classList.toggle('active', tool === 'terrain');
   canvas.classList.toggle('calibrating', tool === 'calibrate');
   updateHint();
 }
@@ -1769,16 +1771,18 @@ async function exportTrack(): Promise<void> {
     pointCount: state.points.length,
     gravelPct: Math.round((preview.samples.filter((s) => s.surface === 'gravel').length / preview.samples.length) * 100),
     updatedAt: Date.now(),
-    points: state.points.map((point) => ({ ...point })),
+    points: state.points.map((point) => ({ ...point, z: Number.isFinite(point.z) ? Number(point.z) : 0, width: Number.isFinite(point.width) ? Number(point.width) : undefined })),
     scale: state.scale,
     halfWidth: state.halfWidth,
     geo: state.geo ? { ...state.geo } : null,
+    terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
+    terrainDem: state.terrainDem ?? null,
     image: state.imageBlob,
   };
   const file = trackToFile(record, imageDataUrl);
   file.id = record.id;
   downloadTrackFile(file, trackFileName(name));
-  toast('Файл трассы сохранён');
+  toast('Файл трассы экспортирован (JSON).');
 }
 
 async function importTrackFile(file: File): Promise<void> {
