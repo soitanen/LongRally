@@ -226,7 +226,7 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     },
     assists: {
       steering: 1,
-      traction: 0.6,
+      traction: 0.3,
       drift: 0.7,
       // Full ABS: a partially applied ABS leaves brake torque above the
       // tire's peak, which locks the axle and kills its lateral grip.

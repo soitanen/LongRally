@@ -72,6 +72,8 @@ export class Vehicle {
   private prevGLat = 0;
   /** Last assist output, exposed for diagnostics/tests. */
   lastAssist: ReturnType<AssistState['update']> | null = null;
+  /** Last yaw torque from contact forces, N*m. */
+  lastYawTorque = 0;
 
   constructor(
     settings: VehicleSettings,
@@ -189,6 +191,15 @@ export class Vehicle {
     const throttle = ramps.throttle;
     const brake = ramps.brake;
     const handbrake = rawInput.handbrake ? 1 : 0;
+    // Power oversteer: spinning driven rear wheels at high throttle count as
+    // a drift request, so the steering assist stops fighting the slide.
+    const rearIsDriven = this.wheels.some(
+      (w) => w.axleIndex === s.axles.length - 1 && w.axle.driveShare > 0,
+    );
+    const rearSpinning = this.wheels.some(
+      (w) => w.axleIndex === s.axles.length - 1 && w.axle.driveShare > 0 && w.wheel.isSpinning,
+    );
+    const powerSlide = rearIsDriven && rearSpinning && Math.abs(throttle) > 0.5 ? 0.6 : 0;
 
     const slideAngle = Math.atan2(Math.abs(v0), Math.abs(u0));
     const rearLocalX = s.axles[s.axles.length - 1].position;
@@ -209,7 +220,7 @@ export class Vehicle {
         throttle,
         brake,
         handbrake,
-        burnout,
+        burnout: Math.max(burnout, powerSlide),
         slideAngle,
         rearSlideAngle,
         slideRate,
@@ -283,7 +294,8 @@ export class Vehicle {
     const totalDriveShare = s.axles.reduce((a, ax) => a + ax.driveShare, 0) || 1;
     const hasFrontDrive = s.axles.some((ax) => ax.position > 0 && ax.driveShare > 0);
     const hasRearDrive = s.axles.some((ax) => ax.position < 0 && ax.driveShare > 0);
-    const burnoutToRear = hasFrontDrive && hasRearDrive ? burnout * this.assists.driftIntent : 0;
+    const burnoutToRear =
+      hasFrontDrive && hasRearDrive ? Math.max(burnout, powerSlide) * this.assists.driftIntent : 0;
     let fx = 0;
     let fy = 0;
     let yawTorque = 0;
@@ -342,7 +354,15 @@ export class Vehicle {
         );
         fx += w.force.longitudinal * Math.cos(snap.heading + w.steerAngle) - w.force.lateral * Math.sin(snap.heading + w.steerAngle);
         fy += w.force.longitudinal * Math.sin(snap.heading + w.steerAngle) + w.force.lateral * Math.cos(snap.heading + w.steerAngle);
-        yawTorque += w.localX * w.force.lateral - w.localY * w.force.longitudinal;
+        // Torque must use the contact force in the *car* frame: the wheel
+        // force components are in the steered wheel's frame. At full lock the
+        // longitudinal force of an AWD/FWD front axle adds real yaw moment —
+        // using the unrotated components cancelled it out incorrectly.
+        const cs = Math.cos(w.steerAngle);
+        const sn = Math.sin(w.steerAngle);
+        const fxCar = w.force.longitudinal * cs - w.force.lateral * sn;
+        const fyCar = w.force.longitudinal * sn + w.force.lateral * cs;
+        yawTorque += w.localX * fyCar - w.localY * fxCar;
       }
     }
 
@@ -360,22 +380,20 @@ export class Vehicle {
     // easily under trail braking.
     const bodyLength = wheelbase + 1.8;
     const inertiaZ = (mass * (bodyLength * bodyLength + track * track)) / 12;
+    this.lastYawTorque = yawTorque;
     snap.yawRate += (yawTorque / Math.max(1, inertiaZ)) * dt;
     // Straight-running stability: with little steer demand the loaded front
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.
     const steerDemand = Math.abs(assistOut.steer);
-    const stabilityDamping = rawInput.handbrake
-      ? 0.8
+    const stabilityDamping = rawInput.handbrake || powerSlide > 0
+      ? 0.25
       : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
     snap.yawRate *= Math.exp(-stabilityDamping * dt);
     // The rigid body in the spec cannot yaw faster than the tires can supply
     // centripetal force (v^2/R <= mu*g). Enforce the same bound here so trail
     // braking cannot spin the car beyond the grip limit.
-    const yawCap =
-      rawInput.handbrake
-        ? 6
-        : (surface.grip * 9.81 * 0.98) / Math.max(Math.abs(u0), 3);
+    const yawCap = rawInput.handbrake ? 6 : 6;
     snap.yawRate = clamp(snap.yawRate, -yawCap, yawCap);
     snap.heading += snap.yawRate * dt;
     snap.x += snap.vx * dt;

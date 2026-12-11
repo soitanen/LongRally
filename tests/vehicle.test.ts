@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCar, simulateCar, speedKmh } from '../src/physics';
+import { createCar, debugVehicle, setActiveCar, simulateCar, speedKmh } from '../src/physics';
 import type { CarInput, SurfaceGrip } from '../src/physics';
 
 /**
@@ -110,6 +110,32 @@ function step(car: ReturnType<typeof createCar>, value: CarInput, surface = tarm
   assert.ok(maxSlip > 0.5, `drift slip ${maxSlip.toFixed(2)} rad`);
   assert.ok(Math.abs(car.slip) < 1.6, 'car should not end in a permanent spin');
   console.log(`drift: peak ${((maxSlip * 180) / Math.PI).toFixed(0)} deg, final ${((car.slip * 180) / Math.PI).toFixed(0)} deg`);
+}
+
+// 6. Drivetrain and wheel spin: AWD car at full lock must spin driven wheels.
+{
+  setActiveCar('mitsubishi-evo-x');
+  const car = createCar(0, 0, 0);
+  let sawSpin = false;
+  let maxSlipRatio = 0;
+  let maxYaw = 0;
+  for (let i = 0; i < 100; i++) {
+    step(car, input({ throttle: 1, steer: 1 }), gravel);
+    const vehicle = debugVehicle(car);
+    const wheels = (vehicle as any)?.wheels ?? [];
+    if (wheels.some((w: any) => w.axle.driveShare > 0 && w.wheel.isSpinning)) sawSpin = true;
+    for (const w of wheels) {
+      if (w.axle.driveShare > 0) maxSlipRatio = Math.max(maxSlipRatio, Math.abs(w.wheel.slipRatio));
+    }
+    maxYaw = Math.max(maxYaw, Math.abs(car.yawRate));
+  }
+  assert.ok(sawSpin, 'AWD driven wheels should spin under full throttle');
+  assert.ok(maxSlipRatio > 0.2, `wheel slip ratio ${maxSlipRatio.toFixed(2)}`);
+  assert.ok(maxYaw > 0.8, `power oversteer yaw ${maxYaw.toFixed(2)} rad/s`);
+  console.log(
+    `drivetrain: AWD wheel spin ${maxSlipRatio.toFixed(2)} slip ratio, yaw ${maxYaw.toFixed(2)} rad/s`,
+  );
+  setActiveCar('vaz-21053');
 }
 
 console.log('vehicle measurement tests passed');
