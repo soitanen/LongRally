@@ -1,0 +1,255 @@
+import * as THREE from 'three';
+import type { Track, DrivingSurface } from '../track';
+import type { Camera } from '../camera';
+import type { CarModel } from '../carModel';
+import type { CarState } from '../physics';
+import { debugVehicle } from '../physics';
+import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, terrainHeightAt } from './meshes';
+import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
+import { GravelSystem } from './gravel';
+
+export interface RenderTrafficCar {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  steer: number;
+  brake: number;
+  color: string;
+  name: string;
+  model?: CarModel;
+}
+
+export interface RenderScene {
+  car: CarState;
+  camera: Camera;
+  centerIndex: number;
+  surface: DrivingSurface;
+  onRoad: boolean;
+  throttle: number;
+  brake: number;
+  handbrake: boolean;
+  ghost: any;
+  traffic?: RenderTrafficCar[];
+  time: number;
+  carModel?: CarModel;
+}
+
+/** Three.js/WebGL renderer. Public API matches the old Canvas renderer. */
+export class Renderer {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private track: Track | null = null;
+  private world: THREE.Group | null = null;
+  private car: CarMesh | null = null;
+  private carModel: CarModel | undefined;
+  private traffic = new Map<number, { mesh: CarMesh; key: string }>();
+  private ghost: CarMesh | null = null;
+  private gravel = new GravelSystem();
+  private emitAcc = 0;
+  private lastTime = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.scene.background = new THREE.Color(0xbfd4e6);
+    this.scene.fog = new THREE.Fog(0xbfd4e6, 220, 900);
+
+    this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+
+    const hemi = new THREE.HemisphereLight(0xcfe5ff, 0x3a3a28, 1.1);
+    this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    sun.position.set(80, 120, -60);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 400;
+    sun.shadow.camera.left = -90;
+    sun.shadow.camera.right = 90;
+    sun.shadow.camera.top = 90;
+    sun.shadow.camera.bottom = -90;
+    this.scene.add(sun);
+    this.scene.add(this.gravel.mesh);
+
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  private resize(): void {
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    this.camera.updateProjectionMatrix();
+  }
+
+  setTrack(track: Track): void {
+    this.track = track;
+    if (this.world) {
+      this.scene.remove(this.world);
+      this.world.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+      });
+    }
+    this.world = new THREE.Group();
+    this.world.add(buildTerrainMesh(track));
+    this.world.add(buildRoadMesh(track));
+    this.world.add(buildTrees(track));
+    this.world.add(buildProps(track));
+    this.scene.add(this.world);
+    this.gravel.reset();
+    this.traffic.clear();
+  }
+
+  resetEffects(): void {
+    this.gravel.reset();
+  }
+
+  /** Diagnostic: live gravel particle count. */
+  get gravelCount(): number {
+    return this.gravel.particles.length;
+  }
+
+  /** Diagnostic: wheel slip data used by the gravel emitter. */
+  gravelDebug(car: CarState): unknown {
+    const v = debugVehicle(car);
+    if (!v) return null;
+    return (v as any).wheels.map((w: any) => ({
+      slip: w.wheel.slipRatio,
+      spin: w.wheel.isSpinning,
+      lock: w.wheel.isLocked,
+      hold: w.wheel.isHolding,
+      grounded: w.grounded,
+      fwd: w.wheel.forwardSpeed,
+      x: w.worldX,
+      y: w.worldY,
+    }));
+  }
+
+  private ensureCar(model: CarModel | undefined): void {
+    if (this.car && this.carModel === model) return;
+    if (this.car) this.scene.remove(this.car.group);
+    this.carModel = model;
+    this.car = buildCarMesh(model);
+    this.car.group.traverse((obj) => { obj.castShadow = true; });
+    this.scene.add(this.car.group);
+  }
+
+  private ensureGhost(): void {
+    if (this.ghost) return;
+    this.ghost = buildCarMesh(this.carModel, true);
+    this.scene.add(this.ghost.group);
+  }
+
+  private spawnGravelFromCar(car: CarState, dt: number): void {
+    const v = debugVehicle(car);
+    if (!v) return;
+    const speed = Math.hypot(car.vx, car.vy);
+    const color = new THREE.Color();
+    for (const w of (v as any).wheels) {
+      const slip = Math.abs(w.wheel.slipRatio);
+      const spinning = w.wheel.isSpinning || w.wheel.isLocked || w.wheel.isHolding;
+      // Slip speed at the contact patch; a locked wheel has zero angular
+      // velocity but still tears gravel out of the surface.
+      const slipSpeed = slip * Math.max(1, Math.abs(w.wheel.forwardSpeed));
+      if (!w.grounded || !spinning || slipSpeed < 0.5) continue;
+      const rate = Math.min(140, 25 + slip * 80) * dt;
+      this.emitAcc += rate;
+      if (this.emitAcc < 1) continue;
+      this.emitAcc -= 1;
+      const gx = w.worldX;
+      const gy = w.worldY;
+      const gz = w.groundSample?.height ?? terrainHeightAt(this.track!, gx, gy);
+      const backX = -car.vx * 0.35 + (Math.random() - 0.5) * 1.2;
+      const backY = -car.vy * 0.35 + (Math.random() - 0.5) * 1.2;
+      const up = 1.2 + Math.random() * 3.2;
+      color.setHSL(0.10 + Math.random() * 0.03, 0.35, 0.35 + Math.random() * 0.2);
+      this.gravel.spawn(
+        gx + (Math.random() - 0.5) * 0.15,
+        gz + 0.06,
+        -gy + (Math.random() - 0.5) * 0.15,
+        backX, up, backY,
+        0.05 + Math.random() * 0.08,
+        0.6 + Math.random() * 0.9,
+        color,
+      );
+    }
+  }
+
+  update(dt: number, car: CarState, _query?: unknown, _surface?: DrivingSurface, _onRoad?: boolean): void {
+    this.spawnGravelFromCar(car, dt);
+  }
+
+  private applyPose(group: THREE.Group, x: number, y: number, z: number, heading: number, pitch = 0, roll = 0): void {
+    group.position.set(x, z, -y);
+    group.rotation.order = 'YXZ';
+    group.rotation.y = heading;
+    group.rotation.x = roll;
+    group.rotation.z = pitch;
+  }
+
+  private updateCamera(scene: RenderScene): void {
+    const cam = scene.camera;
+    const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, -Math.sin(cam.viewHeading));
+    const up = new THREE.Vector3(0, 1, 0);
+    const focus = new THREE.Vector3(cam.x, cam.z, -cam.y);
+    const pos = focus.clone().addScaledVector(forward, -cam.distance).addScaledVector(up, cam.height);
+    this.camera.position.copy(pos);
+    const target = focus.clone().addScaledVector(forward, cam.lookAhead).addScaledVector(up, 0.8);
+    this.camera.lookAt(target);
+  }
+
+  draw(scene: RenderScene): void {
+    const dt = Math.min(0.1, Math.max(0, scene.time - this.lastTime));
+    this.lastTime = scene.time;
+
+    this.ensureCar(scene.carModel);
+    if (this.car) {
+      const c = scene.car;
+      this.applyPose(this.car.group, c.x, c.y, c.z, c.heading, c.pitch, c.roll);
+      animateWheels(this.car.wheels, c.steer, Math.hypot(c.vx, c.vy), dt);
+    }
+
+    const traffic = scene.traffic ?? [];
+    const used = new Set<number>();
+    for (let i = 0; i < traffic.length; i++) {
+      const t = traffic[i];
+      used.add(i);
+      const key = `${t.name}|${t.color}`;
+      let entry = this.traffic.get(i);
+      if (!entry || entry.key !== key) {
+        if (entry) this.scene.remove(entry.mesh.group);
+        const mesh = buildCarMesh(t.model, false, t.color);
+        mesh.group.traverse((obj) => { obj.castShadow = true; });
+        this.scene.add(mesh.group);
+        entry = { mesh, key };
+        this.traffic.set(i, entry);
+      }
+      this.applyPose(entry.mesh.group, t.x, t.y, t.z, t.heading);
+      animateWheels(entry.mesh.wheels, t.steer, 0, dt);
+    }
+    for (const [i, entry] of this.traffic) {
+      if (!used.has(i)) {
+        this.scene.remove(entry.mesh.group);
+        this.traffic.delete(i);
+      }
+    }
+
+    if (scene.ghost) {
+      this.ensureGhost();
+      const g = scene.ghost;
+      this.ghost!.group.visible = true;
+      this.applyPose(this.ghost!.group, g.x, g.y, g.z ?? terrainHeightAt(this.track!, g.x, g.y), g.heading);
+    } else if (this.ghost) {
+      this.ghost.group.visible = false;
+    }
+
+    if (this.track) this.gravel.update(dt, (x, y) => terrainHeightAt(this.track!, x, y));
+    this.updateCamera(scene);
+    this.renderer.render(this.scene, this.camera);
+  }
+}

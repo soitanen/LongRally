@@ -12,8 +12,12 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.2",
     "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }

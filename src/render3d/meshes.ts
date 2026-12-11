@@ -1,0 +1,220 @@
+import * as THREE from 'three';
+import type { Track } from '../track';
+
+/** World (x, height, -y) mapping: game X is forward, game Z is up. */
+export function v(x: number, z: number, y: number): THREE.Vector3 {
+  return new THREE.Vector3(x, z, -y);
+}
+
+function hash(x: number, y: number): number {
+  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+export function buildTerrainMesh(track: Track): THREE.Mesh {
+  const t = track.terrain;
+  const cols = t.cols;
+  const rows = t.rows;
+  const count = cols * rows;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const color = new THREE.Color();
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const x = t.x0 + c * t.cell;
+      const y = t.y0 + r * t.cell;
+      const h = t.heights[i] ?? 0;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = h;
+      positions[i * 3 + 2] = -y;
+      const n = hash(x * 0.07, y * 0.07);
+      const n2 = hash(x * 0.31, y * 0.31);
+      color.setHSL(0.26 + n * 0.03, 0.34 + n2 * 0.12, 0.20 + n * 0.05 + n2 * 0.03);
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const d = a + cols;
+      const e = d + 1;
+      indices.push(a, b, d, b, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+export function buildRoadMesh(track: Track): THREE.Mesh {
+  const samples = track.samples;
+  const n = samples.length;
+  const positions = new Float32Array(n * 2 * 3);
+  const colors = new Float32Array(n * 2 * 3);
+  const color = new THREE.Color();
+
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    const z = (s.z ?? 0) + 0.045;
+    for (let side = 0; side < 2; side++) {
+      const sign = side === 0 ? 1 : -1;
+      const j = (i * 2 + side) * 3;
+      positions[j] = s.x + s.nx * s.halfWidth * sign;
+      positions[j + 1] = z;
+      positions[j + 2] = -(s.y + s.ny * s.halfWidth * sign);
+      if (s.surface === 'tarmac') color.setRGB(0.18, 0.18, 0.19);
+      else color.setRGB(0.42 + (i % 3) * 0.02, 0.36, 0.24);
+      colors[j] = color.r;
+      colors[j + 1] = color.g;
+      colors[j + 2] = color.b;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, c, b, b, c, d);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  return new THREE.Mesh(geo, mat);
+}
+
+export function buildTrees(track: Track): THREE.Group {
+  const group = new THREE.Group();
+  const trees = track.trees;
+  if (!trees.length) return group;
+
+  const trunkGeo = new THREE.CylinderGeometry(0.12, 0.18, 1, 5);
+  const crownGeo = new THREE.ConeGeometry(1, 1, 6);
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2f });
+  const crownMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
+  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, trees.length);
+  crowns.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(trees.length * 3), 3);
+
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const pos = new THREE.Vector3();
+  const color = new THREE.Color();
+
+  for (let i = 0; i < trees.length; i++) {
+    const t = trees[i];
+    const x = t.x;
+    const y = t.y;
+    const h = terrainHeightAt(track, x, y);
+    const r = Math.max(0.6, t.r);
+    const trunkH = r * 1.4;
+    const crownH = r * 2.8;
+
+    pos.set(x, h + trunkH * 0.5, -y);
+    scale.set(1, trunkH, 1);
+    m.compose(pos, q, scale);
+    trunks.setMatrixAt(i, m);
+
+    pos.set(x, h + trunkH + crownH * 0.42, -y);
+    scale.set(r * 0.9, crownH, r * 0.9);
+    m.compose(pos, q, scale);
+    crowns.setMatrixAt(i, m);
+
+    if (t.kind === 0) color.setHSL(0.30, 0.42, 0.16 + t.tone * 0.08);
+    else color.setHSL(0.22, 0.38, 0.18 + t.tone * 0.08);
+    crowns.setColorAt(i, color);
+  }
+
+  trunks.instanceMatrix.needsUpdate = true;
+  crowns.instanceMatrix.needsUpdate = true;
+  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+  group.add(trunks, crowns);
+  return group;
+}
+
+export function buildProps(track: Track): THREE.Group {
+  const group = new THREE.Group();
+  const props = track.props;
+  if (!props.length) return group;
+
+  const rockGeo = new THREE.DodecahedronGeometry(0.6, 0);
+  const bushGeo = new THREE.SphereGeometry(0.5, 6, 4);
+  const poleGeo = new THREE.CylinderGeometry(0.05, 0.05, 1, 5);
+  const rockMat = new THREE.MeshLambertMaterial({ color: 0x8a8a82 });
+  const bushMat = new THREE.MeshLambertMaterial({ color: 0x3f5a2a });
+  const poleMat = new THREE.MeshLambertMaterial({ color: 0x8a7a5a });
+
+  const rocks = props.filter((p) => p.kind === 'rock');
+  const bushes = props.filter((p) => p.kind === 'bush');
+  const poles = props.filter((p) => p.kind === 'pole');
+
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, items: typeof props, kind: string) => {
+    if (!items.length) return;
+    const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < items.length; i++) {
+      const p = items[i];
+      const h = terrainHeightAt(track, p.x, p.y);
+      if (kind === 'pole') {
+        pos.set(p.x, h + p.size * 0.5, -p.y);
+        scale.set(1, p.size, 1);
+      } else {
+        pos.set(p.x, h + p.size * 0.35, -p.y);
+        scale.set(p.size, p.size * 0.7, p.size);
+      }
+      m.compose(pos, q, scale);
+      mesh.setMatrixAt(i, m);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  };
+
+  add(rockGeo, rockMat, rocks, 'rock');
+  add(bushGeo, bushMat, bushes, 'bush');
+  add(poleGeo, poleMat, poles, 'pole');
+  return group;
+}
+
+export function terrainHeightAt(track: Track, x: number, y: number): number {
+  const t = track.terrain;
+  const fx = (x - t.x0) / t.cell;
+  const fy = (y - t.y0) / t.cell;
+  const c0 = Math.max(0, Math.min(t.cols - 1, Math.floor(fx)));
+  const r0 = Math.max(0, Math.min(t.rows - 1, Math.floor(fy)));
+  const c1 = Math.min(t.cols - 1, c0 + 1);
+  const r1 = Math.min(t.rows - 1, r0 + 1);
+  const tx = Math.max(0, Math.min(1, fx - c0));
+  const ty = Math.max(0, Math.min(1, fy - r0));
+  const h00 = t.heights[r0 * t.cols + c0] ?? 0;
+  const h10 = t.heights[r0 * t.cols + c1] ?? 0;
+  const h01 = t.heights[r1 * t.cols + c0] ?? 0;
+  const h11 = t.heights[r1 * t.cols + c1] ?? 0;
+  return (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty;
+}
+

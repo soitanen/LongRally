@@ -25,7 +25,7 @@ import {
   type CarSpec,
   type CarState,
 } from './physics';
-import { Renderer, type RenderTrafficCar } from './render';
+import { Renderer, type RenderTrafficCar } from './render3d';
 import { normalizeCarModel, type CarModel } from './carModel';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
 import {
@@ -1249,6 +1249,8 @@ Object.assign(window, {
         bestTime: best?.time ?? null,
         ghostFrames: best?.ghost.length ?? 0,
         ghostVisible: ghostPose !== null,
+        gravelCount: renderer.gravelCount,
+        gravelDebug: renderer.gravelDebug(car),
       };
     },
     teleport(s: number) {

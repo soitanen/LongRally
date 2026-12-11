@@ -38,11 +38,22 @@ npm run preview     # просмотр production-сборки
 
 Геймпад: стики/триггеры + кнопки A/B/LB/RB.
 
+## Рендер (Three.js)
+
+Рендер переведён с Canvas 2D на **Three.js (WebGL)**: перспективная chase-камера, z-buffer, туман до ~900 м, hemisphere+directional свет и тени. Зависимость: `three` (runtime, принято пользователем).
+
+Модули в `src/render3d/`:
+- `meshes.ts` — terrain по heightmap, дорога с переменной шириной, деревья/препятствия через `InstancedMesh`.
+- `carMesh.ts` — сборка машины из `model.json` (box/cylinder/wedge/quad/tri) и вращение колёс.
+- `gravel.ts` — воксельные частицы гравия: вылетают из контакта буксующих/заблокированных колёс, подчиняются гравитации и отскакивают от рельефа.
+
+Публичный API класса `Renderer` совпадает со старым Canvas-рендером (`setTrack`, `resetEffects`, `update`, `draw`), поэтому HUD/игровой цикл не менялись. Диагностика: `longRally.state.gravelCount`.
+
 ## Структура проекта
 
 - `src/main.ts` — игровой цикл, загрузка трассы/машин, трафик AI.
 - `src/physics.ts` — физика автомобиля, поверхность, КПП.
-- `src/render.ts` — Canvas 2D/3D-проекция, дорога, окружение, машины.
+- `src/render3d/` — Three.js/WebGL-рендер: terrain/road mesh, деревья (instancing), машины из `model.json`, воксельный гравий из-под буксующих колёс, туман и z-buffer.
 - `src/track.ts` — генерация трека, terrain/heightmap.
 - `src/editor/*` — редактор трассы (спутник, точки, DEM, высоты, ширина).
 - `src/custom.ts` — сохранение/импорт/экспорт трасс.
