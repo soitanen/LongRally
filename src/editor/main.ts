@@ -1726,8 +1726,8 @@ async function saveTrack(showToast = true): Promise<boolean> {
     return false;
   }
   if (preview.length > 15000) {
-    toast('Трасса длиннее 15 км — проверьте масштаб снимка', true);
-    return false;
+    // Long stages are allowed; only warn about a possible scale mistake.
+    toast('Трасса длиннее 15 км — проверьте масштаб снимка', false);
   }
   const name = nameInput.value.trim() || 'Моя трасса';
   state.name = name;
