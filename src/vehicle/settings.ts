@@ -1,0 +1,253 @@
+/**
+ * Vehicle configuration for the raycast car model.
+ *
+ * Coordinate convention used inside `src/vehicle/*` is the game's convention:
+ *   x = forward, y = right, z = up, heading 0 points along +x.
+ *
+ * The source spec uses x = right, y = up, z = forward. Where a formula from
+ * the spec is quoted, the mapping is (right, up, forward) -> (y, z, x).
+ */
+import type { CarSpec } from '../physics';
+import type { CarModel } from '../carModel';
+import { Curve, clamp, curveFromPoints } from './mathx';
+
+export interface TireSettings {
+  /** Longitudinal grip curve over slip ratio 0..1. */
+  longitudinal: Curve;
+  /** Lateral grip curve over slip angle in radians (0..~1.6). */
+  lateral: Curve;
+  longitudinalRelaxationLength: number;
+  lateralRelaxationLength: number;
+  rollingResistance: number;
+}
+
+export interface AxleSettings {
+  /** Forward offset from the centre of mass; positive = front. */
+  position: number;
+  trackWidth: number;
+  /** Height of the suspension mount above the ground reference. */
+  mountHeight: number;
+  wheelRadius: number;
+  wheelMass: number;
+  suspensionTravel: number;
+  springRate: number;
+  damperRate: number;
+  antiRollRate: number;
+  /** 0 = not driven, 1 = driven (split between wheels). */
+  driveShare: number;
+  /** 0 = open, 0.5 = limited slip. */
+  limitedSlip: number;
+  /** Brake torque share on this axle. */
+  brakeShare: number;
+  /** Handbrake torque share on this axle. */
+  handbrakeShare: number;
+  tire: TireSettings;
+}
+
+export interface EngineSettings {
+  maxTorque: number;
+  torqueCurve: Curve;
+  idleRpm: number;
+  maxRpm: number;
+  engineBrakeTorque: number;
+  inertia: number;
+}
+
+export interface GearboxSettings {
+  ratios: number[];
+  reverseRatio: number;
+  finalDriveRatio: number;
+  shiftUpRpm: number;
+  shiftDownRpm: number;
+  shiftDelay: number;
+  /** km/h, 0 = no limit. */
+  speedLimit: number;
+}
+
+export interface AssistSettings {
+  steering: number;
+  traction: number;
+  drift: number;
+  brakes: number;
+}
+
+export interface VehicleSettings {
+  mass: number;
+  /** Centre of mass relative to the car origin: forward/right/up, metres. */
+  com: { x: number; y: number; z: number };
+  /** Full-lock turning circle diameter, metres. */
+  turningCircle: number;
+  /** Forward offset of the turn centre from the CoM (negative = behind). */
+  turnCenter: number;
+  maxBrakeTorque: number;
+  maxHandbrakeTorque: number;
+  /** 0 = no artificial speed limit. */
+  speedLimit: number;
+  dragArea: number;
+  axles: AxleSettings[];
+  engine: EngineSettings;
+  gearbox: GearboxSettings;
+  assists: AssistSettings;
+}
+
+/** Grip curve for a road tire: peak 1.0 at 15% slip, 0.7 when spinning. */
+function defaultLongitudinal(): Curve {
+  return new Curve([
+    [0, 0, 6.6667],
+    [0.15, 1.0],
+    [1, 0.7, 0.005827],
+  ]);
+}
+
+/** Grip curve for a road tire: peak 1.05 at ~6 degrees, 0.75 at 90 degrees. */
+function defaultLateral(): Curve {
+  // Input is the normalised slip angle alpha / (pi/2).
+  return new Curve([
+    [0, 0, 15.75],
+    [0.0667, 1.05],
+    [0.2, 1.0, 0],
+    [1, 0.75],
+  ]);
+}
+
+export function defaultTire(rollingResistance = 0.012): TireSettings {
+  return {
+    longitudinal: defaultLongitudinal(),
+    lateral: defaultLateral(),
+    longitudinalRelaxationLength: 0.01,
+    lateralRelaxationLength: 0.007,
+    rollingResistance,
+  };
+}
+
+/**
+ * Build vehicle settings from the existing car spec, optionally enriched by
+ * the visual model's wheel/dimension data. Surface grip is applied at runtime
+ * (it scales the tire curve peaks), so settings are surface independent.
+ */
+export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined): VehicleSettings {
+  const mass = Math.max(500, spec.mass);
+  const wheelbase = Math.max(1.5, spec.wheelbase);
+  const frontAxle = spec.frontAxle;
+  const rearAxle = spec.rearAxle;
+  const tireRadius = Math.max(0.2, spec.tireRadius);
+
+  const trackWidth = model?.wheels?.yOffset
+    ? Math.max(1.2, model.wheels.yOffset * 2)
+    : model?.dimensions?.width
+      ? Math.max(1.2, model.dimensions.width * 0.86)
+      : 1.48;
+  const mountHeight = model?.dimensions?.rideHeight
+    ? Math.max(0.4, 0.45 + model.dimensions.rideHeight * 0.6)
+    : 0.67;
+  const suspensionTravel = 0.4;
+  const springRate = (mass / 4) * (2 * 9.81) / (suspensionTravel * 0.567);
+  const damperRate = springRate / 20;
+
+  const frontPosition = frontAxle;
+  const rearPosition = -rearAxle;
+  const turnCenter = (rearPosition - frontPosition) / 2;
+  const turningCircle = clamp((10.4 * wheelbase) / 2.77, 8, 13);
+
+  const torquePoints = spec.torqueCurve.slice().sort((a, b) => a[0] - b[0]);
+  const maxTorque = Math.max(1, ...torquePoints.map((p) => p[1]));
+  // Normalise over the whole measured curve, not just the redline: several
+  // cars have torque samples past redline and collapsing them onto t=1 kills
+  // the top end of the curve.
+  const curveMaxRpm = Math.max(spec.redlineRpm, torquePoints[torquePoints.length - 1][0]);
+  // The reference car uses 60 Nm of engine braking against 320 Nm peak torque.
+  const engineBrakeTorque = Math.max(1, maxTorque * 0.19);
+
+  const tire = defaultTire();
+  const makeAxle = (position: number, driveShare: number, brakeShare: number, handbrakeShare: number): AxleSettings => ({
+    position,
+    trackWidth,
+    mountHeight,
+    wheelRadius: model?.wheels?.radius ?? tireRadius,
+    wheelMass: 20,
+    suspensionTravel,
+    springRate,
+    damperRate,
+    antiRollRate: 0,
+    driveShare,
+    limitedSlip: 0.5,
+    brakeShare,
+    handbrakeShare,
+    tire: { ...tire },
+  });
+
+  // drivetrain from car.json: rwd / fwd / awd (default rwd).
+  const dt = (spec as CarSpec & { drivetrain?: string }).drivetrain ?? 'rwd';
+  const fwd = dt === 'fwd';
+  const awd = dt === 'awd';
+  const frontDrive = fwd || awd ? (awd ? 0.5 : 1) : 0;
+  const rearDrive = !fwd || awd ? (awd ? 0.5 : 1) : 0;
+
+  return {
+    mass,
+    com: { x: (rearAxle - frontAxle) / 2, y: 0, z: 0.45 },
+    turningCircle,
+    turnCenter,
+    maxBrakeTorque: (spec.brakeForce * tireRadius) / 2,
+    maxHandbrakeTorque: (spec.brakeForce * tireRadius) / 2 * 0.65,
+    speedLimit: 0,
+    dragArea: 0.42 + 0.22 * ((model?.dimensions?.width ?? 1.7) / 1.7),
+    axles: [
+      makeAxle(frontPosition, frontDrive, 1, 0),
+      makeAxle(rearPosition, rearDrive, 0.5, 1),
+    ],
+    engine: {
+      maxTorque,
+      // The spec's torque curve is evaluated over normalised rpm 0..1.
+      torqueCurve: curveFromPoints(
+        torquePoints.map(([rpm, tq]) => [
+          clamp((rpm - spec.idleRpm) / Math.max(1, curveMaxRpm - spec.idleRpm), 0, 1),
+          tq / maxTorque,
+        ] as [number, number]),
+      ),
+      idleRpm: spec.idleRpm,
+      maxRpm: spec.redlineRpm,
+      engineBrakeTorque,
+      inertia: 0.2,
+    },
+    gearbox: {
+      ratios: spec.gears.slice(),
+      reverseRatio: spec.reverseRatio,
+      finalDriveRatio: spec.finalDrive,
+      shiftUpRpm: spec.redlineRpm * 0.93,
+      shiftDownRpm: Math.max(spec.idleRpm + 400, spec.redlineRpm * 0.42),
+      shiftDelay: 0.4,
+      speedLimit: 0,
+    },
+    assists: {
+      steering: 1,
+      traction: 0.6,
+      drift: 0.7,
+      brakes: 0.7,
+    },
+  };
+}
+
+/** Settings JSON loader used by car.json's optional `vehicle` block. */
+export function mergeVehicleSettings(base: VehicleSettings, raw: any): VehicleSettings {
+  if (!raw || typeof raw !== 'object') return base;
+  const num = (v: any, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const out: VehicleSettings = {
+    ...base,
+    mass: num(raw.mass, base.mass),
+    turningCircle: num(raw.turningCircle, base.turningCircle),
+    turnCenter: num(raw.turnCenter, base.turnCenter),
+    maxBrakeTorque: num(raw.maxBrakeTorque, base.maxBrakeTorque),
+    maxHandbrakeTorque: num(raw.maxHandbrakeTorque, base.maxHandbrakeTorque),
+    speedLimit: num(raw.speedLimit, base.speedLimit),
+    dragArea: num(raw.dragArea, base.dragArea),
+    assists: { ...base.assists, ...(raw.assists ?? {}) },
+    engine: { ...base.engine, ...(raw.engine ?? {}) },
+    gearbox: { ...base.gearbox, ...(raw.gearbox ?? {}) },
+    axles: base.axles.map((axle, i) => {
+      const a = Array.isArray(raw.axles) ? raw.axles[i] : undefined;
+      return a ? { ...axle, ...a } : axle;
+    }),
+  };
+  return out;
+}

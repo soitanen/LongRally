@@ -93,6 +93,7 @@ public/cars/my-car/
   "id": "vaz-21053",
   "name": "ВАЗ-21053",
   "label": "ВАЗ-21053 (RWD 1.45)",
+  "drivetrain": "rwd",
   "mass": 1080,
   "wheelbase": 2.42,
   "frontAxle": 1.10,
@@ -135,6 +136,45 @@ public/cars/my-car/
 - `torqueCurve` и `engineBraking` должны быть отсортированы по RPM.
 - Сильно завышенные `cornerStiffness*` делают машину «прилипшей», низкие — слишком скользкой.
 - Если машина не разгоняется/упирается в отсечку странно, проверь `gears/finalDrive/tireRadius/torqueCurve`.
+
+### Физическая модель (Vehicle Fundamentals v1.5.0)
+
+Физика переписана на спецификацию [Vehicle Fundamentals](https://vehicle-fundamentals.prototypeeverything.com/) (лицензия MIT-0). Это не готовый плагин, а рецепт: код лежит в `src/vehicle/` и адаптирован под топ-даун Canvas 2D.
+
+Что реализовано:
+- **Шины** (`src/vehicle/tire.ts`): 4 состояния колеса (holding / locked / spinning / rolling), кривые сцепления (пик при 15% проскальзывания и 6°), combined slip, friction circle, релаксация по пути скольжения, torque limit, низкоскоростное удержание.
+- **Подвеска** (`src/vehicle/vehicle.ts`): контакт по `terrainHeightAt()` вместо луча, пружина/демпфер, антиролл, перенос веса по формулам `m·a·h/L`.
+- **Привод** (`src/vehicle/drivetrain.ts`): кривая момента, 4 ветви сцепления, автопереключение по дорожной скорости, открытый/ограниченный дифференциал, торможение двигателем, мягкий лимитер.
+- **Ассистенты** (`src/vehicle/assists.ts`): руль, тяга, ABS, дрейф. Ассистент только **отбирает** управление — никогда не рулит/газует/тормозит сам.
+- **Фиксированный шаг 50 Гц** (`VEHICLE_STEP`): рендер остаётся на частоте кадров. Частота зашита в длины релаксации шин — не меняй её без перекалибровки.
+
+Параметры машины выводятся из обычного `car.json` (см. выше). Старые поля `cornerStiffnessFront/Rear`, `handbrakeGrip/handbrakeStiffness` больше не используются физикой. При необходимости их можно переопределить через необязательный блок `vehicle` в `car.json`:
+
+```json
+{
+  "vehicle": {
+    "turningCircle": 10.4,
+    "turnCenter": -1.26,
+    "maxBrakeTorque": 4000,
+    "maxHandbrakeTorque": 8000,
+    "dragArea": 0.64,
+    "speedLimit": 0,
+    "assists": { "steering": 1, "traction": 0.6, "drift": 0.7, "brakes": 0.7 },
+    "engine": { "maxTorque": 320, "idleRpm": 1000, "maxRpm": 7200, "engineBrakeTorque": 60, "inertia": 0.2 },
+    "gearbox": { "shiftUpRpm": 6500, "shiftDownRpm": 3000, "shiftDelay": 0.4 },
+    "axles": [
+      { "position": 1.51, "trackWidth": 1.48, "springRate": 30672, "damperRate": 3067,
+        "driveShare": 0, "limitedSlip": 0, "brakeShare": 1, "handbrakeShare": 0 },
+      { "position": -1.26, "trackWidth": 1.48, "springRate": 30672, "damperRate": 3067,
+        "driveShare": 1, "limitedSlip": 0.5, "brakeShare": 0.5, "handbrakeShare": 1 }
+    ]
+  }
+}
+```
+
+Единицы: метры, секунды, Н, Н·м, кг·м²; оси локальные: **x — вперёд**, **y — вправо**, **z — вверх**. `speedLimit` в км/ч, `0` = нет ограничения.
+
+Пять замеров из спецификации — в `tests/vehicle.test.ts` (0–100, макс. скорость, 100–0, устойчивый круг, дрейф). Запуск: `npm test`.
 
 ### 2) 3D-модель (`model.json`)
 

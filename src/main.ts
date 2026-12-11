@@ -147,8 +147,12 @@ function normalizeCarSpec(raw: any, fallback: CarSpec, name: string): CarSpec {
   const gears = Array.isArray(raw?.gears) ? raw.gears.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0) : fallback.gears;
   const torqueCurve = asTorqueCurve(raw?.torqueCurve) ?? fallback.torqueCurve;
   const engineBraking = asTorqueCurve(raw?.engineBraking) ?? fallback.engineBraking;
+  const drivetrain = raw?.drivetrain === 'fwd' || raw?.drivetrain === 'awd' || raw?.drivetrain === 'rwd'
+    ? raw.drivetrain
+    : fallback.drivetrain;
   return {
     name,
+    drivetrain,
     mass: asNumber(raw?.mass, fallback.mass),
     wheelbase: asNumber(raw?.wheelbase, fallback.wheelbase),
     frontAxle: asNumber(raw?.frontAxle, fallback.frontAxle),
@@ -198,7 +202,12 @@ async function loadCarCatalog(): Promise<void> {
           if (mr2.ok) {
             const modelRaw = await mr2.json();
             const model = normalizeCarModel(modelRaw);
-            if (model) CAR_MODELS.set(id, model);
+            if (model) {
+              CAR_MODELS.set(id, model);
+              // The vehicle model uses wheel/dimension data from model.json.
+              const def = defs.find((d) => d.id === id);
+              if (def) (def.spec as CarSpec & { model?: CarModel }).model = model;
+            }
           }
         } catch { /* model optional */ }
       } catch (err) {

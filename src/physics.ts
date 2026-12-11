@@ -1,4 +1,6 @@
-import { clamp, damp } from './math';
+import { clamp } from './math';
+import { Vehicle } from './vehicle/vehicle';
+import { mergeVehicleSettings, settingsFromCarSpec, type VehicleSettings } from './vehicle/settings';
 
 export interface CarInput {
   /** 0..1 */
@@ -8,6 +10,8 @@ export interface CarInput {
   /** -1 (left) .. 1 (right) */
   steer: number;
   handbrake: boolean;
+  /** Optional: W+S at low speed performs a burnout. */
+  burnout?: number;
 }
 
 export interface CarState {
@@ -41,6 +45,8 @@ export interface SurfaceGrip {
 
 export interface CarSpec {
   name: string;
+  /** Which axle(s) receive drive torque in the vehicle model. */
+  drivetrain?: 'rwd' | 'fwd' | 'awd';
   mass: number;
   wheelbase: number;
   frontAxle: number;
@@ -78,6 +84,7 @@ export interface CarDef {
  */
 export const VAZ_21053: CarSpec = {
   name: 'ВАЗ-21053',
+  drivetrain: 'rwd',
   mass: 1060,
   wheelbase: 2.424,
   frontAxle: 1.13,
@@ -122,6 +129,7 @@ export const VAZ_21053: CarSpec = {
  */
 export const LADA_KALINA_RALLY: CarSpec = {
   name: 'Lada Kalina Rally',
+  drivetrain: 'fwd',
   mass: 1080,
   wheelbase: 2.47,
   frontAxle: 1.15,
@@ -166,6 +174,7 @@ export const LADA_KALINA_RALLY: CarSpec = {
  */
 export const MITSUBISHI_EVO_X: CarSpec = {
   name: 'Mitsubishi Lancer Evo X',
+  drivetrain: 'awd',
   mass: 1540,
   wheelbase: 2.65,
   frontAxle: 1.30,
@@ -288,248 +297,57 @@ export function resetCar(car: CarState, x: number, y: number, heading: number): 
   car.gLong = 0; car.gLat = 0;
   car.rpm = spec.idleRpm;
   car.gear = 1;
+  vehicles.get(car)?.reset(car, x, y, heading);
 }
-
-const MAX_SUBSTEP = 1 / 140;
 
 export interface SlopeInfo {
   /** Elevation gradient along car forward direction (positive = uphill). */
   gradeForward?: number;
 }
 
-/** Advances the car. Handles any dt by splitting it into stable substeps. */
+/**
+ * Vehicles are keyed by CarState so each car (player and AI traffic) keeps its
+ * own wheel spin, gearbox and assist state. The underlying spec is stored too:
+ * switching cars with setActiveCar must rebuild the vehicle.
+ */
+const vehicles = new WeakMap<CarState, Vehicle>();
+const vehicleSpecs = new WeakMap<CarState, CarSpec>();
+
+function vehicleFor(car: CarState, spec: CarSpec): Vehicle {
+  const cached = vehicles.get(car);
+  if (cached && vehicleSpecs.get(car) === spec) return cached;
+  const raw = (spec as CarSpec & { vehicle?: unknown }).vehicle;
+  const model = (spec as CarSpec & { model?: any }).model;
+  let settings: VehicleSettings = settingsFromCarSpec(spec, model);
+  if (raw) settings = mergeVehicleSettings(settings, raw);
+  const groundState = { value: 0, heading: 0 };
+  const v = new Vehicle(settings, (x: number, y: number) => {
+    const along = groundState.value;
+    return {
+      height: along * (x * Math.cos(groundState.heading) + y * Math.sin(groundState.heading)),
+      gx: along * Math.cos(groundState.heading),
+      gy: along * Math.sin(groundState.heading),
+    };
+  }, groundState);
+  vehicles.set(car, v);
+  vehicleSpecs.set(car, spec);
+  return v;
+}
+
+/** Advances the car. Physics runs at a fixed 50 Hz inside the vehicle. */
 export function simulateCar(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, slope: SlopeInfo = {}): void {
   if (!(dt > 0)) return;
-  dt = Math.min(dt, 0.1);
-  const steps = Math.min(12, Math.max(1, Math.ceil(dt / MAX_SUBSTEP)));
-  const h = dt / steps;
   const spec = activeSpec;
-  for (let i = 0; i < steps; i++) step(car, input, surface, h, spec, slope);
+  const v = vehicleFor(car, spec);
+  // The ground query reads these two values during this call.
+  v.groundState.value = clamp(slope.gradeForward ?? 0, -0.45, 0.45);
+  v.groundState.heading = car.heading;
+  v.simulate(car, input, surface, dt);
 }
 
-function lerpCurve(curve: [number, number][], x: number): number {
-  if (x <= curve[0][0]) return curve[0][1];
-  for (let i = 1; i < curve.length; i++) {
-    const [x1, y1] = curve[i - 1];
-    const [x2, y2] = curve[i];
-    if (x <= x2) {
-      const t = (x - x1) / Math.max(1, x2 - x1);
-      return y1 + (y2 - y1) * t;
-    }
-  }
-  return curve[curve.length - 1][1];
-}
-
-function wheelRpm(speed: number, spec: CarSpec, gearRatio: number): number {
-  return (Math.abs(speed) / (2 * Math.PI * spec.tireRadius)) * 60 * gearRatio * spec.finalDrive;
-}
-
-function pickGear(car: CarState, speed: number, throttle: number, spec: CarSpec): number {
-  if (car.gear < 1) car.gear = 1;
-  const n = spec.gears.length;
-  const upshiftRpm = spec.redlineRpm * 0.92;
-  const downshiftRpm = Math.max(spec.idleRpm + 250, 1800);
-  const currentRatio = spec.gears[clamp(car.gear, 1, n) - 1];
-  const rpm = Math.max(spec.idleRpm, wheelRpm(speed, spec, currentRatio));
-
-  let gear = clamp(car.gear, 1, n);
-  if (rpm > upshiftRpm && gear < n) {
-    gear++;
-  } else if (rpm < downshiftRpm && gear > 1) {
-    const lowerRatio = spec.gears[gear - 2];
-    const rpmAfter = wheelRpm(speed, spec, lowerRatio);
-    if (rpmAfter < spec.redlineRpm * 0.98) gear--;
-  }
-  // Kickdown-ish: if throttle is high and rpm is low, allow downshift sooner.
-  if (throttle > 0.7 && gear > 1) {
-    const lowerRatio = spec.gears[gear - 2];
-    const rpmAfter = wheelRpm(speed, spec, lowerRatio);
-    if (rpm < 2600 && rpmAfter < spec.redlineRpm * 0.9) gear--;
-  }
-  return gear;
-}
-
-function step(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, spec: CarSpec, slope: SlopeInfo): void {
-  const cos = Math.cos(car.heading);
-  const sin = Math.sin(car.heading);
-  let u = car.vx * cos + car.vy * sin; // forward
-  let v = -car.vx * sin + car.vy * cos; // right
-  const u0 = u;
-  const v0 = v;
-  const absU = Math.abs(u);
-  const speed = Math.hypot(u, v);
-  const grip = surface.grip;
-  const weight = spec.mass * 9.81;
-
-  // Steering angle, less lock at speed.
-  const lockFactor = 1 / (1 + absU * 0.045);
-  const steerTarget = clamp(input.steer, -1, 1) * spec.maxSteer * lockFactor;
-  car.steer = damp(car.steer, steerTarget, 16, dt);
-
-  const frontLoad = (weight * spec.rearAxle) / spec.wheelbase;
-  const rearLoad = (weight * spec.frontAxle) / spec.wheelbase;
-  const frontGrip = grip * frontLoad;
-  const rearGrip = grip * rearLoad * (input.handbrake ? spec.handbrakeGrip : 1);
-  const frontStiffness = spec.cornerStiffnessFront * frontLoad * (input.handbrake ? 0.9 : 1);
-  const rearStiffness = spec.cornerStiffnessRear * rearLoad * (input.handbrake ? spec.handbrakeStiffness : 1);
-
-  const uSafe = Math.max(absU, 1.2);
-  const steerSign = u < -0.05 ? -1 : 1;
-  const alphaFront = Math.atan2(v + car.yawRate * spec.frontAxle, uSafe) - car.steer * steerSign;
-  const alphaRear = Math.atan2(v - car.yawRate * spec.rearAxle, uSafe);
-
-  let frontForce = -frontStiffness * alphaFront;
-  let rearForce = -rearStiffness * alphaRear;
-  frontForce = clamp(frontForce, -frontGrip, frontGrip);
-  rearForce = clamp(rearForce, -rearGrip, rearGrip);
-
-  const throttle = clamp(input.throttle, 0, 1);
-  const brakePedal = clamp(input.brake, 0, 1);
-
-  // Determine mode: reverse or forward.
-  let drive = 0;
-  let brake = 0;
-  const wantsReverse = brakePedal > 0.05 && throttle < 0.05 && u <= 0.6;
-  const wantsBrake = brakePedal > 0.05 && !wantsReverse;
-
-  if (wantsBrake) {
-    brake = brakePedal * spec.brakeForce;
-  }
-
-  if (wantsReverse) {
-    // Simple reverse gear.
-    car.gear = -1;
-    const revRatio = spec.reverseRatio * spec.finalDrive;
-    const rpm = clamp(wheelRpm(Math.max(absU, 0), spec, spec.reverseRatio), spec.idleRpm, spec.redlineRpm * 0.85);
-    car.rpm = rpm;
-    const torque = lerpCurve(spec.torqueCurve, rpm) * 0.85;
-    const maxReverseForce = 4200;
-    drive = -brakePedal * clamp((torque * revRatio * spec.efficiency) / spec.tireRadius, 0, maxReverseForce) * clamp(1 - absU / 7.5, 0, 1);
-    if (u > 0) brake = brakePedal * spec.brakeForce * 0.7;
-  } else {
-    // Forward drivetrain with real gears.
-    if (car.gear < 1) car.gear = 1;
-    car.gear = pickGear(car, Math.max(0, u), throttle, spec);
-    const gearRatio = spec.gears[clamp(car.gear, 1, spec.gears.length) - 1];
-    const totalRatio = gearRatio * spec.finalDrive;
-
-    // RPM from wheel speed, but don't drop below idle (clutch slip at low speed).
-    const rpmFromWheels = wheelRpm(Math.max(0, u), spec, gearRatio);
-    const minRpm = spec.idleRpm;
-    let rpm = Math.max(minRpm, rpmFromWheels);
-
-    // When nearly stopped and throttle pressed, let engine rev up (launch/clutch slip).
-    if (u < 2.5 && throttle > 0.05) {
-      const launchRpm = spec.idleRpm + throttle * (2800 - spec.idleRpm);
-      rpm = Math.max(rpm, launchRpm * (1 - u / 3.0) + rpmFromWheels * (u / 3.0));
-    }
-    // Rev limiter.
-    if (rpm > spec.redlineRpm) rpm = spec.redlineRpm;
-    car.rpm = damp(car.rpm, rpm, throttle > 0.1 ? 12 : 8, dt);
-    if (Math.abs(car.rpm - rpm) < 30) car.rpm = rpm;
-
-    const torque = lerpCurve(spec.torqueCurve, car.rpm);
-    const driveForceMax = (torque * totalRatio * spec.efficiency) / spec.tireRadius;
-
-    if (throttle > 0.01) {
-      // Limit wheel force at very low speed to simulate clutch and avoid infinite torque.
-      const clutchLimit = 1 - clamp((2.5 - u) / 2.5, 0, 1) * 0.35;
-      const force = driveForceMax * throttle * (0.65 + 0.35 * clutchLimit);
-      drive += force;
-      // Soft limiter bounce.
-      if (car.rpm >= spec.redlineRpm - 30 && u > 3) {
-        drive *= 0.25;
-      }
-    } else {
-      // Engine braking when off throttle and in gear.
-      if (u > 0.5) {
-        const ebTorque = lerpCurve(spec.engineBraking, car.rpm);
-        const engineBrakeForce = (ebTorque * totalRatio * spec.efficiency) / spec.tireRadius;
-        // Stronger when actually moving in gear, fades near idle crawl.
-        const fade = clamp((u - 0.3) / 1.5, 0, 1);
-        drive -= engineBrakeForce * fade;
-      }
-    }
-  }
-
-  if (input.handbrake) brake += 4200;
-
-  // Aerodynamic drag and rolling resistance. Tuned so the car slows down
-  // noticeably on lift-off (realistic for a road car), but not absurdly fast.
-  const dragForce = (0.42 * speed * speed + 14) * (u >= 0 ? 1 : -1);
-  // Rolling resistance grows a bit with speed and is higher off-road.
-  const rolling = (surface.rolling * 220 + 120) * (absU > 0.2 ? (u >= 0 ? 1 : -1) : 0);
-  // Terrain slope: positive gradeForward means uphill.
-  const gradeForward = clamp(slope.gradeForward ?? 0, -0.45, 0.45);
-  const gravityLong = -spec.mass * 9.81 * gradeForward;
-
-  let longForce = drive - dragForce - rolling + gravityLong;
-  if (brake > 0) {
-    if (Math.abs(u) < 0.35) {
-      // Static/low-speed hold: brakes resist the net tendency instead of pushing through zero.
-      if (Math.abs(longForce) <= brake) {
-        longForce = 0;
-        u = 0;
-      } else {
-        longForce += longForce > 0 ? -brake : brake;
-      }
-    } else {
-      const brakeDir = u >= 0 ? -1 : 1;
-      longForce += brakeDir * brake;
-    }
-  }
-
-  // Never let braking push the car backwards through zero.
-  const maxLong = grip * weight * 0.98;
-  longForce = clamp(longForce, -maxLong, maxLong);
-
-  // Tyre friction circle.
-  const longUse = clamp(Math.abs(longForce) / maxLong, 0, 1);
-  const latScale = Math.sqrt(Math.max(0, 1 - longUse * longUse));
-  frontForce *= latScale;
-  rearForce *= latScale;
-
-  const lateralForce = frontForce * Math.cos(car.steer) + rearForce;
-
-  const prevU = u;
-  u += (longForce / spec.mass + v * car.yawRate) * dt;
-  v += (lateralForce / spec.mass - u * car.yawRate) * dt;
-
-  if (!input.handbrake) v *= Math.exp(-dt * 0.9);
-
-  const maxYaw = (grip * 9.81 * 0.99) / Math.max(absU, 3);
-  const yawCap = maxYaw * (input.handbrake ? 2.2 : 1);
-  const yawDesired = clamp((u * Math.tan(car.steer)) / spec.wheelbase, -yawCap, yawCap);
-  car.yawRate = damp(car.yawRate, yawDesired, input.handbrake ? 7 : 9.5, dt);
-
-  car.gLong = ((u - u0) / dt - v * car.yawRate) / 9.81;
-  car.gLat = ((v - v0) / dt + u * car.yawRate) / 9.81;
-
-  // Kill jitter when almost stopped (but allow rolling on noticeable slopes).
-  if (speed < 0.35 && input.throttle === 0 && brakePedal === 0 && !input.handbrake && Math.abs(gradeForward) < 0.03) {
-    u = 0;
-    v = 0;
-    car.yawRate = 0;
-    car.gLong = 0;
-    car.gLat = 0;
-    car.rpm = damp(car.rpm, spec.idleRpm, 5, dt);
-    if (car.gear < 0) car.gear = 1;
-  }
-  if (brake > 0 && Math.abs(prevU) >= 0.35 && Math.sign(prevU) !== Math.sign(u) && Math.abs(u) < 1.5) {
-    u = 0;
-  }
-
-  car.heading += car.yawRate * dt;
-  const c2 = Math.cos(car.heading);
-  const s2 = Math.sin(car.heading);
-  car.vx = u * c2 - v * s2;
-  car.vy = u * s2 + v * c2;
-  car.x += car.vx * dt;
-  car.y += car.vy * dt;
-
-  car.slip = Math.atan2(v, Math.max(absU, 1));
-  const slide = clamp((Math.abs(car.slip) - 0.04) / 0.55, 0, 1) * clamp(speed / 9, 0, 1);
-  car.slide = slide;
+/** Diagnostic access to the vehicle instance backing a car. */
+export function debugVehicle(car: CarState): Vehicle | undefined {
+  return vehicles.get(car);
 }
 
 export function speedOf(car: CarState): number {

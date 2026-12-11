@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build && node -e \"require('fs').copyFileSync('README.md','dist/README.md')\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/physics.test.ts && tsx tests/track.test.ts && tsx tests/custom.test.ts && tsx tests/geo.test.ts && tsx tests/drive.test.ts"
+    "test": "tsx tests/physics.test.ts && tsx tests/vehicle.test.ts && tsx tests/track.test.ts && tsx tests/custom.test.ts && tsx tests/geo.test.ts && tsx tests/drive.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
