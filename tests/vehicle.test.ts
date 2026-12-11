@@ -138,4 +138,24 @@ function step(car: ReturnType<typeof createCar>, value: CarInput, surface = tarm
   setActiveCar('vaz-21053');
 }
 
+// 7. Classic reverse spin: reversing with full lock must allow a 180 turn.
+{
+  setActiveCar('vaz-21053');
+  const car = createCar(0, 0, 0);
+  while (speedKmh(car) < 20) step(car, input({ brake: 1 }), gravel);
+  const heading0 = car.heading;
+  let maxYaw = 0;
+  for (let i = 0; i < 175; i++) {
+    step(car, input({ brake: 1, steer: 1 }), gravel);
+    maxYaw = Math.max(maxYaw, Math.abs(car.yawRate));
+  }
+  const turned = Math.abs(car.heading - heading0);
+  assert.ok(turned > Math.PI * 0.9, `reverse spin ${((turned * 180) / Math.PI).toFixed(0)} deg`);
+  assert.ok(maxYaw > 0.8, `reverse spin yaw ${maxYaw.toFixed(2)} rad/s`);
+  console.log(
+    `reverse spin: ${((turned * 180) / Math.PI).toFixed(0)} deg, peak yaw ${maxYaw.toFixed(2)} rad/s`,
+  );
+  setActiveCar('vaz-21053');
+}
+
 console.log('vehicle measurement tests passed');

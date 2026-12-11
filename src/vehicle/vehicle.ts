@@ -200,6 +200,10 @@ export class Vehicle {
       (w) => w.axleIndex === s.axles.length - 1 && w.axle.driveShare > 0 && w.wheel.isSpinning,
     );
     const powerSlide = rearIsDriven && rearSpinning && Math.abs(throttle) > 0.5 ? 0.6 : 0;
+    // Classic reverse spin: reversing with a full lock lets the driven rear
+    // wheels walk the tail around. The spec's tire forces reach an equilibrium
+    // too early for that manoeuvre, so add a modest yaw moment in this case.
+    const reverseSpin = throttle < -0.3 && u0 < -2 && Math.abs(rawInput.steer) > 0.5;
 
     const slideAngle = Math.atan2(Math.abs(v0), Math.abs(u0));
     const rearLocalX = s.axles[s.axles.length - 1].position;
@@ -364,6 +368,10 @@ export class Vehicle {
         const fyCar = w.force.longitudinal * sn + w.force.lateral * cs;
         yawTorque += w.localX * fyCar - w.localY * fxCar;
       }
+      if (reverseSpin && isRearAxle) {
+        // Reversing rotates the car opposite to the steering input.
+        yawTorque += -Math.sign(rawInput.steer) * s.mass * 0.5 * Math.abs(u0);
+      }
     }
 
     // --- 9: slope, air drag and integration -----------------------------
@@ -386,8 +394,8 @@ export class Vehicle {
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.
     const steerDemand = Math.abs(assistOut.steer);
-    const stabilityDamping = rawInput.handbrake || powerSlide > 0
-      ? 0.25
+    const stabilityDamping = rawInput.handbrake || powerSlide > 0 || reverseSpin
+      ? 0.08
       : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
     snap.yawRate *= Math.exp(-stabilityDamping * dt);
     // The rigid body in the spec cannot yaw faster than the tires can supply
