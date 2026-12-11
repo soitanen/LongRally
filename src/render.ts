@@ -228,9 +228,12 @@ export class Renderer {
       this.drawCar3D(ctx, cam, ghost.x, ghost.y, gz, ghost.heading, car.steer, scene.brake, true, time);
     }
 
-    // Player car
-    const carZ = terrainHeightAt(track.terrain, car.x, car.y);
-    this.drawCar3D(ctx, cam, car.x, car.y, carZ, car.heading, car.steer, scene.brake, false, time, undefined, undefined, scene.carModel);
+    // Player car — z/pitch/roll come from the vehicle's suspension state.
+    const carZ = car.z;
+    this.drawCar3D(
+      ctx, cam, car.x, car.y, carZ, car.heading, car.steer, scene.brake, false, time,
+      undefined, undefined, scene.carModel, car.pitch, car.roll,
+    );
 
     // Subtle vignette
     const grad = ctx.createRadialGradient(width / 2, height * 0.55, Math.min(width, height) * 0.2, width / 2, height * 0.55, Math.max(width, height) * 0.75);
@@ -718,17 +721,27 @@ export class Renderer {
     bodyColorOverride?: string,
     label?: string,
     model?: CarModel,
+    pitch = 0,
+    roll = 0,
   ): void {
     const base: Vec3 = { x, y, z };
     const yaw = heading;
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const cr = Math.cos(roll);
+    const sr = Math.sin(roll);
 
-    const localToWorld = (lx: number, ly: number, lz: number): Vec3 => ({
-      x: base.x + lx * cos - ly * sin,
-      y: base.y + lx * sin + ly * cos,
-      z: base.z + lz,
-    });
+    // Roll about the forward axis, then pitch about the right axis. Positive
+    // pitch lifts the nose, positive roll lifts the right side.
+    const localToWorld = (lx: number, ly: number, lz: number): Vec3 => {
+      const y1 = ly * cr - lz * sr;
+      const z1 = ly * sr + lz * cr;
+      const x2 = lx * cp - z1 * sp;
+      const z2 = lx * sp + z1 * cp;
+      return { x: base.x + x2 * cos - y1 * sin, y: base.y + x2 * sin + y1 * cos, z: base.z + z2 };
+    };
 
     type FaceDraw = { z:number; pts:Proj[]; fill:string; stroke:string; lineWidth:number };
     const faceQueue: FaceDraw[] = [];

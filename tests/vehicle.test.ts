@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { createCar, debugVehicle, setActiveCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+import { createCar, debugVehicle, getActiveCarSpec, setActiveCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+import { settingsFromCarSpec } from '../src/vehicle/settings';
+import { Vehicle } from '../src/vehicle/vehicle';
 
 // Measurement runs use the tuned assist configuration.
 setAssistsEnabled(true);
@@ -157,6 +159,42 @@ function step(car: ReturnType<typeof createCar>, value: CarInput, surface = tarm
   assert.ok(maxYaw > 0.8, `reverse spin yaw ${maxYaw.toFixed(2)} rad/s`);
   console.log(
     `reverse spin: ${((turned * 180) / Math.PI).toFixed(0)} deg, peak yaw ${maxYaw.toFixed(2)} rad/s`,
+  );
+  setActiveCar('vaz-21053');
+}
+
+// 8. Suspension and a jump over a crest: spring/damper contact from the
+// terrain height, heave/pitch integration, airborne phase and landing.
+{
+  setActiveCar('mitsubishi-evo-x');
+  const ground = (x: number, _y: number) => {
+    const q = (x - 30) / 2;
+    const h = 0.7 * Math.exp(-q * q);
+    return { height: h, gx: -q * h, gy: 0 };
+  };
+  const vehicle = new Vehicle(settingsFromCarSpec(getActiveCarSpec()), ground);
+  const car = createCar(0, 0, 0);
+  vehicle.reset(car, 0, 0, 0);
+  const surface = { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1 };
+  let maxAir = 0;
+  let maxVz = 0;
+  let maxPitch = 0;
+  let landed = false;
+  for (let i = 0; i < 1500; i++) {
+    vehicle.simulate(car, input({ throttle: 1 }), surface, dt);
+    const air = car.z - ground(car.x, car.y).height;
+    maxAir = Math.max(maxAir, air);
+    maxVz = Math.max(maxVz, car.vz);
+    maxPitch = Math.max(maxPitch, Math.abs(car.pitch));
+    if (maxAir > 0.3 && air < 0.15 && car.x > 35) landed = true;
+    assert.ok(Number.isFinite(car.z) && Number.isFinite(car.vz), 'vertical state finite');
+  }
+  assert.ok(maxAir > 0.3, `car should leave the ground, max air ${maxAir.toFixed(2)} m`);
+  assert.ok(maxVz > 0.5, `upward launch speed ${maxVz.toFixed(2)} m/s`);
+  assert.ok(maxPitch > 0.02, `pitch should react to the crest, ${maxPitch.toFixed(3)} rad`);
+  assert.ok(landed, 'car must land back on the ground');
+  console.log(
+    `suspension/jump: air ${maxAir.toFixed(2)} m, vz ${maxVz.toFixed(2)} m/s, pitch ${maxPitch.toFixed(2)} rad`,
   );
   setActiveCar('vaz-21053');
 }

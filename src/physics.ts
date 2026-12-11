@@ -22,6 +22,16 @@ export interface CarState {
   vx: number;
   vy: number;
   yawRate: number;
+  /** World elevation of the chassis reference point (m). */
+  z: number;
+  /** Vertical velocity of the chassis (m/s). */
+  vz: number;
+  /** Body pitch: positive = nose up (rad). */
+  pitch: number;
+  /** Body roll: positive = right side up (rad). */
+  roll: number;
+  pitchRate: number;
+  rollRate: number;
   steer: number;
   /** Slip angle of the whole car, radians. Positive while sliding right. */
   slip: number;
@@ -283,6 +293,7 @@ export function createCar(x: number, y: number, heading: number): CarState {
   return {
     x, y, heading,
     vx: 0, vy: 0, yawRate: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0,
     steer: 0, slip: 0, slide: 0,
     gLong: 0, gLat: 0,
     rpm: spec.idleRpm,
@@ -294,6 +305,8 @@ export function resetCar(car: CarState, x: number, y: number, heading: number): 
   const spec = activeSpec;
   car.x = x; car.y = y; car.heading = heading;
   car.vx = 0; car.vy = 0; car.yawRate = 0;
+  car.z = activeGroundZ(x, y);
+  car.vz = 0; car.pitch = 0; car.roll = 0; car.pitchRate = 0; car.rollRate = 0;
   car.steer = 0; car.slip = 0; car.slide = 0;
   car.gLong = 0; car.gLat = 0;
   car.rpm = spec.idleRpm;
@@ -313,6 +326,22 @@ export interface SlopeInfo {
  */
 const vehicles = new WeakMap<CarState, Vehicle>();
 const vehicleSpecs = new WeakMap<CarState, CarSpec>();
+/** Ground height under the last constructed/looked-up vehicle. */
+let activeGroundZ: (x: number, y: number) => number = () => 0;
+
+export interface GroundQuerySample {
+  height: number;
+  gx: number;
+  gy: number;
+}
+
+let worldGround: ((x: number, y: number) => GroundQuerySample) | null = null;
+
+/** Supply the real terrain to the vehicle model (called when a track loads). */
+export function setGroundQuery(query: ((x: number, y: number) => GroundQuerySample) | null): void {
+  worldGround = query;
+  activeGroundZ = query ? (x, y) => query(x, y).height : () => 0;
+}
 
 function vehicleFor(car: CarState, spec: CarSpec): Vehicle {
   const cached = vehicles.get(car);
@@ -323,6 +352,7 @@ function vehicleFor(car: CarState, spec: CarSpec): Vehicle {
   if (raw) settings = mergeVehicleSettings(settings, raw);
   const groundState = { value: 0, heading: 0 };
   const v = new Vehicle(settings, (x: number, y: number) => {
+    if (worldGround) return worldGround(x, y);
     const along = groundState.value;
     return {
       height: along * (x * Math.cos(groundState.heading) + y * Math.sin(groundState.heading)),
@@ -330,6 +360,7 @@ function vehicleFor(car: CarState, spec: CarSpec): Vehicle {
       gy: along * Math.sin(groundState.heading),
     };
   }, groundState);
+  activeGroundZ = (x, y) => v.groundHeightAt(x, y);
   vehicles.set(car, v);
   vehicleSpecs.set(car, spec);
   return v;

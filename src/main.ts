@@ -16,6 +16,7 @@ import {
   setActiveCar,
   setAssistsEnabled,
   setCarDefs,
+  setGroundQuery,
   simulateCar,
   speedOf,
   type CarDef,
@@ -369,6 +370,13 @@ async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boole
 
 function applyTrack(generated: Track, returnToMenu: boolean): void {
   track = generated;
+  // Feed the real heightmap to the suspension model (raycast replacement).
+  const d = 1.0;
+  setGroundQuery((x, y) => ({
+    height: terrainHeightAt(generated.terrain, x, y),
+    gx: (terrainHeightAt(generated.terrain, x + d, y) - terrainHeightAt(generated.terrain, x - d, y)) / (2 * d),
+    gy: (terrainHeightAt(generated.terrain, x, y + d) - terrainHeightAt(generated.terrain, x, y - d)) / (2 * d),
+  }));
   best = loadBest(recordKey(generated));
   renderer.setTrack(generated);
   hud.setStage(generated);
@@ -437,7 +445,9 @@ function makeTrafficForTrack(t: Track): TrafficCar[] {
       id: `ai-${n}-${Math.random().toString(36).slice(2,7)}`,
       name: def.spec.name,
       color: TRAFFIC_COLORS[n % TRAFFIC_COLORS.length],
-      car: createCar(spawn.x, spawn.y, spawn.heading),
+      car: Object.assign(createCar(spawn.x, spawn.y, spawn.heading), {
+        z: terrainHeightAt(t.terrain, spawn.x, spawn.y),
+      }),
       s: startS,
       finished: false,
       startOffsetSec: off,
@@ -594,7 +604,7 @@ function trafficRenderList(): RenderTrafficCar[] {
   for (const tc of traffic) {
     if (!tc.started || tc.finished) continue;
     const sm = track.samples[indexAtS(track, tc.s)];
-    const z = terrainHeightAt(track.terrain, tc.car.x, tc.car.y);
+    const z = tc.car.z;
     out.push({
       x: tc.car.x, y: tc.car.y, z, heading: tc.car.heading,
       steer: tc.car.steer, brake: (tc as any).lastBrake ?? 0, color: tc.color, name: tc.name,
@@ -624,8 +634,7 @@ function resetRun(): void {
   countdown = 0;
   controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   resetTrafficForRun();
-  const focusZ = track ? terrainHeightAt(track.terrain, car.x, car.y) : 0;
-  snapCamera(camera, car.x, car.y, car.heading, focusZ);
+  snapCamera(camera, car.x, car.y, car.heading, car.z);
   camera.zoom = camera.baseZoom;
   renderer.resetEffects();
   hud.resetRun();
@@ -820,8 +829,7 @@ function update(dt: number): void {
         }
       }
 
-      const carZ = terrainHeightAt(track.terrain, car.x, car.y);
-      updateCamera(camera, car, speedOf(car), dt, carZ);
+      updateCamera(camera, car, speedOf(car), dt, car.z);
       audio.update(audioParams(false));
       const gear = gearAndRpm(car).gear;
       hud.update(hudInfo(gear));

@@ -34,6 +34,14 @@ interface WheelEntry {
   steerAngle: number;
   force: TireForce;
   load: number;
+  /** Spring compression this step, metres. */
+  compression: number;
+  /** Force from spring + damper + anti-roll, N. */
+  suspensionForce: number;
+  /** Terrain sample directly below the wheel. */
+  groundSample: GroundSample;
+  worldX: number;
+  worldY: number;
   grounded: boolean;
 }
 
@@ -44,6 +52,12 @@ export interface VehicleSnapshot {
   vx: number;
   vy: number;
   yawRate: number;
+  z: number;
+  vz: number;
+  pitch: number;
+  roll: number;
+  pitchRate: number;
+  rollRate: number;
   steer: number;
   slip: number;
   slide: number;
@@ -100,6 +114,11 @@ export class Vehicle {
           steerAngle: 0,
           force: { normal: 0, longitudinal: 0, lateral: 0, slipRatio: 0, slipAngle: 0 },
           load: 0,
+          compression: 0,
+          suspensionForce: 0,
+          groundSample: { height: 0, gx: 0, gy: 0 },
+          worldX: 0,
+          worldY: 0,
           grounded: true,
         });
       }
@@ -113,6 +132,12 @@ export class Vehicle {
     snap.vx = 0;
     snap.vy = 0;
     snap.yawRate = 0;
+    snap.z = this.ground(x, y).height;
+    snap.vz = 0;
+    snap.pitch = 0;
+    snap.roll = 0;
+    snap.pitchRate = 0;
+    snap.rollRate = 0;
     snap.steer = 0;
     snap.slip = 0;
     snap.slide = 0;
@@ -132,6 +157,8 @@ export class Vehicle {
       w.wheel.reset(0);
       w.steerAngle = 0;
       w.load = 0;
+      w.compression = 0;
+      w.suspensionForce = 0;
       w.grounded = true;
     }
   }
@@ -149,6 +176,11 @@ export class Vehicle {
         rollingResistance: base.rollingResistance + surface.rolling * 0.004,
       });
     }
+  }
+
+  /** Terrain elevation at a world point — exposed to the physics facade. */
+  groundHeightAt(x: number, y: number): number {
+    return this.ground(x, y).height;
   }
 
   /** Called every game tick; the physics itself runs at a fixed 50 Hz. */
@@ -250,33 +282,53 @@ export class Vehicle {
       w.steerAngle = this.ackermann(w, assistOut.steer, minTurnRadius);
     }
 
-    // --- 5: wheel contacts, suspension and load --------------------------
+    // --- 5: wheel contacts, spring/damper, anti-roll ---------------------
     const centerGround = this.ground(snap.x, snap.y);
-    const aLong = this.prevGLong * GRAVITY;
-    const aLat = this.prevGLat * GRAVITY;
     const wheelbase = s.axles[0].position - s.axles[s.axles.length - 1].position;
-    const frontLoad =
-      (mass * GRAVITY * (s.com.x - s.axles[s.axles.length - 1].position)) / Math.max(0.1, wheelbase);
-    const rearLoad =
-      (mass * GRAVITY * (s.axles[0].position - s.com.x)) / Math.max(0.1, wheelbase);
-    const longTransfer = (mass * aLong * s.com.z) / Math.max(0.1, wheelbase);
-    const latTransfer = (mass * aLat * s.com.z) / Math.max(0.1, track);
+    const cosH = Math.cos(snap.heading);
+    const sinH = Math.sin(snap.heading);
 
     for (const w of this.wheels) {
-      const wx = snap.x + Math.cos(snap.heading) * w.localX - Math.sin(snap.heading) * w.localY;
-      const wy = snap.y + Math.sin(snap.heading) * w.localX + Math.cos(snap.heading) * w.localY;
+      const wx = snap.x + cosH * w.localX - sinH * w.localY;
+      const wy = snap.y + sinH * w.localX + cosH * w.localY;
       const gh = this.ground(wx, wy);
-      // A wheel is airborne only if the terrain below it drops sharply.
-      w.grounded = gh.height - centerGround.height > -0.35;
-      const isFront = w.axleIndex === 0;
-      let load = (isFront ? frontLoad : rearLoad) * 0.5;
-      load += (isFront ? -1 : 1) * longTransfer * 0.5;
-      load += w.side * latTransfer * 0.5;
-      if (w.grounded && w.axle.antiRollRate > 0) {
-        const bump = gh.height - centerGround.height;
-        load += bump * w.axle.antiRollRate * w.side;
+      w.worldX = wx;
+      w.worldY = wy;
+      w.groundSample = gh;
+
+      // Ray from the suspension mount down to the terrain. Pitch/roll tilt
+      // the mount, so each corner sees a different spring length.
+      const mountZ =
+        snap.z + w.axle.mountHeight + snap.pitch * w.localX + snap.roll * w.localY;
+      const springLength = Math.max(0, mountZ - gh.height - w.axle.wheelRadius);
+      w.compression = clamp(w.axle.suspensionTravel - springLength, 0, w.axle.suspensionTravel);
+      const mountVz = snap.vz + snap.pitchRate * w.localX + snap.rollRate * w.localY;
+      // Speed is taken from the contact point, never from spring length change:
+      // a teleport or lift must not produce a huge damper impulse.
+      const compressionSpeed = -mountVz;
+      w.grounded = w.compression > 1e-4;
+      w.suspensionForce = Math.max(
+        0,
+        w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed,
+      );
+      // The tire's vertical load is the full suspension force (spring + damper
+      // + anti-roll), exactly as in the reference model.
+      w.load = w.suspensionForce;
+    }
+
+    // Anti-roll transfers load between the wheels of an axle without changing
+    // the total axle load.
+    for (let a = 0; a < s.axles.length; a++) {
+      const axle = s.axles[a];
+      if (axle.antiRollRate <= 0) continue;
+      const pair = this.wheels.filter((w) => w.axleIndex === a);
+      if (pair.length !== 2) continue;
+      const antiRoll = (pair[0].compression - pair[1].compression) * axle.antiRollRate;
+      for (let i = 0; i < 2; i++) {
+        if (!pair[i].grounded) continue;
+        pair[i].suspensionForce = Math.max(0, pair[i].suspensionForce + (i === 0 ? antiRoll : -antiRoll));
+        pair[i].load = pair[i].suspensionForce;
       }
-      w.load = Math.max(0, load);
     }
 
     // --- 6..7: drivetrain and per-axle assist state ----------------------
@@ -386,9 +438,41 @@ export class Vehicle {
       }
     }
 
+    // --- 8: vertical body dynamics: heave, pitch and roll ---------------
+    let fz = 0;
+    let pitchTorque = 0;
+    let rollTorque = 0;
+    let groundedCount = 0;
+    for (const w of this.wheels) {
+      if (!w.grounded) continue;
+      fz += w.suspensionForce;
+      pitchTorque += w.suspensionForce * w.localX;
+      rollTorque += w.suspensionForce * w.localY;
+      groundedCount++;
+    }
+    snap.vz += ((fz - mass * GRAVITY) / mass) * dt;
+    snap.vz *= Math.exp(-0.02 * dt);
+    snap.z += snap.vz * dt;
+
+    const bodyLength = wheelbase + 1.8;
+    const inertiaPitch = (mass * (bodyLength * bodyLength + 1.44)) / 12;
+    const inertiaRoll = (mass * (track * track + 1.44)) / 12;
+    snap.pitchRate = (snap.pitchRate + (pitchTorque / inertiaPitch) * dt) * Math.exp(-1.5 * dt);
+    snap.rollRate = (snap.rollRate + (rollTorque / inertiaRoll) * dt) * Math.exp(-1.5 * dt);
+    snap.pitch = clamp(snap.pitch + snap.pitchRate * dt, -0.35, 0.35);
+    snap.roll = clamp(snap.roll + snap.rollRate * dt, -0.35, 0.35);
+    // Hard floor: never let the chassis sink through the terrain.
+    const floor = centerGround.height - 0.3;
+    if (snap.z < floor) {
+      snap.z = floor;
+      if (snap.vz < 0) snap.vz = 0;
+    }
+
     // --- 9: slope, air drag and integration -----------------------------
-    fx -= mass * GRAVITY * centerGround.gx;
-    fy -= mass * GRAVITY * centerGround.gy;
+    if (groundedCount > 0) {
+      fx -= mass * GRAVITY * centerGround.gx * (groundedCount / this.wheels.length);
+      fy -= mass * GRAVITY * centerGround.gy * (groundedCount / this.wheels.length);
+    }
     const dragMag = 0.5 * AIR_DENSITY * s.dragArea * speed;
     fx -= dragMag * snap.vx;
     fy -= dragMag * snap.vy;
@@ -398,7 +482,6 @@ export class Vehicle {
     // A real car's yaw inertia is closer to a full body length than to the
     // axle spacing; using the wheelbase alone makes the tail step out far too
     // easily under trail braking.
-    const bodyLength = wheelbase + 1.8;
     const inertiaZ = (mass * (bodyLength * bodyLength + track * track)) / 12;
     this.lastYawTorque = yawTorque;
     snap.yawRate += (yawTorque / Math.max(1, inertiaZ)) * dt;
@@ -440,10 +523,12 @@ export class Vehicle {
       throttle === 0 &&
       brake === 0 &&
       !rawInput.handbrake &&
-      Math.hypot(centerGround.gx, centerGround.gy) < 0.03
+      Math.hypot(centerGround.gx, centerGround.gy) < 0.03 &&
+      Math.abs(snap.vz) < 0.05
     ) {
       snap.vx = 0;
       snap.vy = 0;
+      snap.vz = 0;
       snap.yawRate = 0;
       snap.gLong = 0;
       snap.gLat = 0;
