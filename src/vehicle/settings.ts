@@ -155,6 +155,21 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
   // cars have torque samples past redline and collapsing them onto t=1 kills
   // the top end of the curve.
   const curveMaxRpm = Math.max(spec.redlineRpm, torquePoints[torquePoints.length - 1][0]);
+  // Peak *power* is torque * rpm, not the torque peak. Upshifts must happen
+  // above it to stay in the engine's pulling range, but below the limiter band.
+  let peakPowerRpm = spec.idleRpm;
+  let peakPower = -1;
+  for (const [rpm, torque] of torquePoints) {
+    const power = rpm * torque;
+    if (power > peakPower) {
+      peakPower = power;
+      peakPowerRpm = rpm;
+    }
+  }
+  const shiftUpRpm = Math.min(
+    spec.redlineRpm - 300,
+    Math.max(spec.redlineRpm * 0.88, peakPowerRpm * 1.03),
+  );
   // The reference car uses 60 Nm of engine braking against 320 Nm peak torque.
   const engineBrakeTorque = Math.max(1, maxTorque * 0.27);
 
@@ -220,7 +235,7 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
       ratios: spec.gears.slice(),
       reverseRatio: spec.reverseRatio,
       finalDriveRatio: spec.finalDrive,
-      shiftUpRpm: spec.redlineRpm * 0.93,
+      shiftUpRpm,
       shiftDownRpm: Math.max(spec.idleRpm + 400, spec.redlineRpm * 0.42),
       shiftDelay: 0.4,
       speedLimit: 0,
