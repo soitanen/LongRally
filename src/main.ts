@@ -9,6 +9,7 @@ import { clamp, lerp, wrapAngle } from './math';
 import {
   CAR_DEFS,
   createCar,
+  debugVehicle,
   gearAndRpm,
   getActiveCarId,
   getCarDef,
@@ -1024,8 +1025,11 @@ function handleKeys(): void {
 }
 
 function render(): void {
+  // Physics runs at 50 Hz; interpolate the pose for a smooth image at any FPS.
+  const renderCar: CarState = { ...car };
+  debugVehicle(car)?.interpolateRender(renderCar);
   renderer.draw({
-    car,
+    car: renderCar,
     camera,
     centerIndex: query?.index ?? 0,
     surface: surface.surface,

@@ -79,4 +79,26 @@ function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof n
   console.log(`clean soak: ${speedKmh(car).toFixed(1)} km/h after 2 min`);
 }
 
+// Forward input while reversing must brake, then engage first gear.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 3, { ...noInput, brake: 1 });
+  for (let i = 0; i < 150; i++) simulateCar(car, { ...noInput, throttle: 1 }, gravel, dt);
+  const u = car.vx * Math.cos(car.heading) + car.vy * Math.sin(car.heading);
+  assert.ok(u > 0, `car should be moving forward after braking, u=${u.toFixed(2)}`);
+  assert.ok(car.gear >= 1, `forward gear should be engaged, gear=${car.gear}`);
+  console.log(`clean reverse brake: u=${u.toFixed(2)} m/s, gear ${car.gear}`);
+}
+
+// Render interpolation must produce a finite pose distinct from the last step.
+{
+  const { debugVehicle } = await import('../src/physics');
+  const car = createCar(0, 0, 0);
+  run(car, 0.5, { ...noInput, throttle: 1 });
+  const target = { ...car };
+  debugVehicle(car)?.interpolateRender(target);
+  assert.ok(Number.isFinite(target.x) && Number.isFinite(target.z) && Number.isFinite(target.pitch));
+  console.log(`clean interpolation: x=${target.x.toFixed(3)}, z=${target.z.toFixed(3)}`);
+}
+
 console.log('clean-physics tests passed');

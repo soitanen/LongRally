@@ -6,7 +6,7 @@
  */
 import type { CarInput, CarState, SurfaceGrip } from '../physics';
 import type { VehicleSettings, AxleSettings } from './settings';
-import { ScaledCurve, clamp, clamp01, inverseLerp, lerp, moveTowards } from './mathx';
+import { ScaledCurve, clamp, clamp01, inverseLerp, lerp, moveTowards, wrapAngle } from './mathx';
 import { TireWheel, type TireForce, type Vec3 } from './tire';
 import { AssistState, applyPedalRamps, assistsEnabled } from './assists';
 import { Drive, splitAxleTorque } from './drivetrain';
@@ -87,6 +87,9 @@ export class Vehicle {
   brakeApplied = 0;
   private prevGLong = 0;
   private prevGLat = 0;
+  /** Previous/current fixed-step poses used only for render interpolation. */
+  private prevPose: VehicleSnapshot | null = null;
+  private currPose: VehicleSnapshot | null = null;
   /** Last assist output, exposed for diagnostics/tests. */
   lastAssist: ReturnType<AssistState['update']> | null = null;
   /** Last yaw torque from contact forces, N*m. */
@@ -147,6 +150,8 @@ export class Vehicle {
     snap.rpm = this.settings.engine.idleRpm;
     snap.gear = 1;
     this.acc = 0;
+    this.prevPose = null;
+    this.currPose = null;
     this.drive.reset();
     this.assists.reset();
     this.throttleLimit = 1;
@@ -185,6 +190,30 @@ export class Vehicle {
     return this.ground(x, y).height;
   }
 
+  /**
+   * Write a pose interpolated between the last two 50 Hz steps into `target`.
+   * Used only for rendering: gameplay keeps the exact physics state.
+   */
+  interpolateRender(target: VehicleSnapshot): void {
+    if (!this.prevPose || !this.currPose) return;
+    const a = clamp01(this.acc / VEHICLE_STEP);
+    const p = this.prevPose;
+    const c = this.currPose;
+    target.x = lerp(p.x, c.x, a);
+    target.y = lerp(p.y, c.y, a);
+    target.z = lerp(p.z, c.z, a);
+    target.vx = lerp(p.vx, c.vx, a);
+    target.vy = lerp(p.vy, c.vy, a);
+    target.vz = lerp(p.vz, c.vz, a);
+    target.heading = p.heading + wrapAngle(c.heading - p.heading) * a;
+    target.pitch = lerp(p.pitch, c.pitch, a);
+    target.roll = lerp(p.roll, c.roll, a);
+    target.pitchRate = lerp(p.pitchRate, c.pitchRate, a);
+    target.rollRate = lerp(p.rollRate, c.rollRate, a);
+    target.yawRate = lerp(p.yawRate, c.yawRate, a);
+    target.steer = lerp(p.steer, c.steer, a);
+  }
+
   /** Called every game tick; the physics itself runs at a fixed 50 Hz. */
   simulate(snap: VehicleSnapshot, input: CarInput, surface: SurfaceGrip, dt: number): void {
     if (!(dt > 0)) return;
@@ -204,6 +233,7 @@ export class Vehicle {
   }
 
   private step(snap: VehicleSnapshot, rawInput: CarInput, surface: SurfaceGrip, dt: number): void {
+    this.prevPose = this.currPose ? { ...this.currPose } : { ...snap };
     this.applySurface(surface);
     const s = this.settings;
     const mass = s.mass;
@@ -217,9 +247,12 @@ export class Vehicle {
         : rawInput.throttle > 0.5 && rawInput.brake > 0.5 && speed < 10 / 3.6
           ? 1
           : 0;
-    const wantsReverse = rawInput.brake > 0.05 && rawInput.throttle < 0.05 && u0 <= 1.0;
-    const rawThrottle = wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
-    const rawBrake = burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
+    // Pressing forward while reversing must brake first; forward drive is only
+    // engaged once the car has almost stopped rolling backwards.
+    const forwardBrake = rawInput.throttle > 0.05 && u0 < -0.8;
+    const wantsReverse = !forwardBrake && rawInput.brake > 0.05 && rawInput.throttle < 0.05 && u0 <= 1.0;
+    const rawThrottle = forwardBrake ? 0 : wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
+    const rawBrake = forwardBrake ? clamp01(rawInput.throttle) : burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
     const ramps = assistsEnabled
       ? applyPedalRamps(rawThrottle, rawBrake, speed, this.assists.driftIntent, dt, this)
       : { throttle: rawThrottle, brake: rawBrake };
@@ -545,6 +578,7 @@ export class Vehicle {
       snap.gLong = 0;
       snap.gLat = 0;
     }
+    this.currPose = { ...snap };
   }
 
   private ackermann(w: WheelEntry, steer: number, minTurnRadius: number): number {
