@@ -1,5 +1,6 @@
 import { clamp } from './math';
 import { Vehicle } from './vehicle/vehicle';
+export { setAssistsEnabled, assistsEnabled } from './vehicle/assists';
 import { mergeVehicleSettings, settingsFromCarSpec, type VehicleSettings } from './vehicle/settings';
 
 export interface CarInput {

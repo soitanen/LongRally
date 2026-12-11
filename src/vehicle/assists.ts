@@ -36,6 +36,17 @@ const TRACTION_RECOVER_RATE = 3;
 const TRACTION_BRAKE_BUILD = 5;
 const TRACTION_BRAKE_RELEASE = 3;
 
+/**
+ * Master switch for every driving aid (steering, traction, ABS, drift) and for
+ * the yaw stabiliser in Vehicle. Disabled by default so the raw physics can be
+ * evaluated; call setAssistsEnabled(true) to restore the tuned behaviour.
+ */
+export let assistsEnabled = false;
+
+export function setAssistsEnabled(enabled: boolean): void {
+  assistsEnabled = enabled;
+}
+
 export interface AssistInput {
   steer: number;
   /** Signed throttle: -1 = reverse. */
@@ -107,6 +118,25 @@ export class AssistState {
   }
 
   update(input: AssistInput, settings: AssistSettings): AssistOutput {
+    if (!assistsEnabled) {
+      return {
+        steer: input.steer,
+        handbrake: input.handbrake,
+        driftIntent: 0,
+        driftDrive: 1,
+        tractionScale: 1,
+        tractionBrakeLevel: 0,
+        counterSteer: 0,
+        antiLock: 0,
+        corneringBrakes: 0,
+        driftGrip: 0,
+        driftIntentForWheel: 0,
+        gripSteer: 0,
+        reach: this.reach,
+        rollGrip: input.rollGrip,
+        sidewaysFade: 0,
+      };
+    }
     const dt = input.dt;
     const peakSlipAngle = Math.atan(Math.tan(6 * DEG_TO_RAD));
 

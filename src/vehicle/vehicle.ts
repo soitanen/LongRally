@@ -8,7 +8,7 @@ import type { CarInput, CarState, SurfaceGrip } from '../physics';
 import type { VehicleSettings, AxleSettings } from './settings';
 import { ScaledCurve, clamp, clamp01, inverseLerp, lerp, moveTowards } from './mathx';
 import { TireWheel, type TireForce, type Vec3 } from './tire';
-import { AssistState, applyPedalRamps } from './assists';
+import { AssistState, applyPedalRamps, assistsEnabled } from './assists';
 import { Drive, splitAxleTorque } from './drivetrain';
 
 /** Fixed step used by the spec (50 Hz). Rendering keeps its own frame rate. */
@@ -180,14 +180,11 @@ export class Vehicle {
           ? 1
           : 0;
     const wantsReverse = rawInput.brake > 0.05 && rawInput.throttle < 0.05 && u0 <= 1.0;
-    const ramps = applyPedalRamps(
-      wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle),
-      burnout > 0 ? 0 : wantsReverse ? 0 : clamp01(rawInput.brake),
-      speed,
-      this.assists.driftIntent,
-      dt,
-      this,
-    );
+    const rawThrottle = wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
+    const rawBrake = burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
+    const ramps = assistsEnabled
+      ? applyPedalRamps(rawThrottle, rawBrake, speed, this.assists.driftIntent, dt, this)
+      : { throttle: rawThrottle, brake: rawBrake };
     const throttle = ramps.throttle;
     const brake = ramps.brake;
     const handbrake = rawInput.handbrake ? 1 : 0;
@@ -203,7 +200,8 @@ export class Vehicle {
     // Classic reverse spin: reversing with a full lock lets the driven rear
     // wheels walk the tail around. The spec's tire forces reach an equilibrium
     // too early for that manoeuvre, so add a modest yaw moment in this case.
-    const reverseSpin = throttle < -0.3 && u0 < -2 && Math.abs(rawInput.steer) > 0.5;
+    const reverseSpin =
+      assistsEnabled && throttle < -0.3 && u0 < -2 && Math.abs(rawInput.steer) > 0.5;
 
     const slideAngle = Math.atan2(Math.abs(v0), Math.abs(u0));
     const rearLocalX = s.axles[s.axles.length - 1].position;
@@ -394,14 +392,17 @@ export class Vehicle {
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.
     const steerDemand = Math.abs(assistOut.steer);
-    const stabilityDamping = rawInput.handbrake || powerSlide > 0 || reverseSpin
-      ? 0.08
-      : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
+    const stabilityDamping = !assistsEnabled
+      ? 0
+      : rawInput.handbrake || powerSlide > 0 || reverseSpin
+        ? 0.08
+        : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
     snap.yawRate *= Math.exp(-stabilityDamping * dt);
     // The rigid body in the spec cannot yaw faster than the tires can supply
     // centripetal force (v^2/R <= mu*g). Enforce the same bound here so trail
     // braking cannot spin the car beyond the grip limit.
-    const yawCap = rawInput.handbrake ? 6 : 6;
+    // No artificial yaw limit in clean-physics mode.
+    const yawCap = 6;
     snap.yawRate = clamp(snap.yawRate, -yawCap, yawCap);
     snap.heading += snap.yawRate * dt;
     snap.x += snap.vx * dt;

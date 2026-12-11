@@ -14,6 +14,7 @@ import {
   getCarDef,
   resetCar,
   setActiveCar,
+  setAssistsEnabled,
   setCarDefs,
   simulateCar,
   speedOf,
@@ -1262,5 +1263,9 @@ Object.assign(window, {
       return (performance.now() - t0) / count;
     },
     formatTime,
+    /** Enable/disable every driving aid and the yaw stabiliser (debug). */
+    setAssists(enabled: boolean) {
+      setAssistsEnabled(enabled);
+    },
   },
 });

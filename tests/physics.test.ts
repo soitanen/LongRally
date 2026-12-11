@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { createCar, simulateCar, speedKmh } from '../src/physics';
+import { createCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+
+// The game ships with driving aids off; these tests assert the tuned behaviour.
+setAssistsEnabled(true);
 import type { SurfaceGrip } from '../src/physics';
 
 const gravel: SurfaceGrip = { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6 };

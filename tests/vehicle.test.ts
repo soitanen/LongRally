@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { createCar, debugVehicle, setActiveCar, simulateCar, speedKmh } from '../src/physics';
+import { createCar, debugVehicle, setActiveCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+
+// Measurement runs use the tuned assist configuration.
+setAssistsEnabled(true);
 import type { CarInput, SurfaceGrip } from '../src/physics';
 
 /**

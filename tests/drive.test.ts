@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { createCar, simulateCar, speedKmh, speedOf } from '../src/physics';
+import { createCar, setAssistsEnabled, simulateCar, speedKmh, speedOf } from '../src/physics';
+
+setAssistsEnabled(true);
 import { generateTrack, queryTrack, sampleAtS, surfaceAt, surfaceParams, type Track } from '../src/track';
 import { clamp, wrapAngle } from '../src/math';
 
