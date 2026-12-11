@@ -156,7 +156,7 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
   // the top end of the curve.
   const curveMaxRpm = Math.max(spec.redlineRpm, torquePoints[torquePoints.length - 1][0]);
   // The reference car uses 60 Nm of engine braking against 320 Nm peak torque.
-  const engineBrakeTorque = Math.max(1, maxTorque * 0.19);
+  const engineBrakeTorque = Math.max(1, maxTorque * 0.27);
 
   const tire = defaultTire();
   const makeAxle = (position: number, driveShare: number, brakeShare: number, handbrakeShare: number): AxleSettings => ({
@@ -193,7 +193,8 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     // stronger handbrake is what actually locks the rear axle for a drift.
     maxHandbrakeTorque: (spec.brakeForce * tireRadius) / 2 * 2,
     speedLimit: 0,
-    dragArea: 0.42 + 0.22 * ((model?.dimensions?.width ?? 1.7) / 1.7),
+    // Tuned so the VAZ tops out at ~145 km/h in 4th on clean tarmac.
+    dragArea: 0.38 + 0.18 * ((model?.dimensions?.width ?? 1.7) / 1.7),
     axles: [
       // Brake torque is split by axle load: this car is front-heavy, and the
       // rear axle unloads further under braking. Giving the rear half of the

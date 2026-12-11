@@ -286,17 +286,28 @@ export function applyPedalRamps(
   speed: number,
   driftIntent: number,
   dt: number,
-  state: { throttleLimit: number },
+  state: { throttleLimit: number; throttleApplied: number; brakeApplied: number },
 ): { throttle: number; brake: number } {
   state.throttleLimit = Math.min(1, state.throttleLimit + dt * 10);
   const buildTime = speed < 30 / 3.6 ? 0.6 : lerp(0.6, 1.6, clamp01((speed - 30 / 3.6) / (50 / 3.6)));
-  const throttleKey = Math.min(1, Math.abs(rawThrottle) / Math.max(0.05, buildTime));
-  let throttle = Math.min(throttleKey, state.throttleLimit);
-  throttle = lerp(throttle, rawThrottle, driftIntent);
-  if (Math.abs(rawThrottle) < 0.05) state.throttleLimit = Math.max(0.15, state.throttleLimit);
+  // The ramp is a *time*, not a permanent throttle scale: holding the pedal
+  // must eventually reach 100% even at high speed.
+  state.throttleApplied = moveTowards(
+    state.throttleApplied,
+    Math.abs(rawThrottle),
+    dt / Math.max(0.05, buildTime),
+  );
+  let throttle = Math.min(state.throttleApplied, state.throttleLimit);
+  throttle = lerp(throttle, Math.abs(rawThrottle), driftIntent);
+  if (Math.abs(rawThrottle) < 0.05) {
+    state.throttleLimit = Math.max(0.15, state.throttleLimit);
+  }
   throttle *= signPos(rawThrottle);
 
-  const brakeKey = speed < 2 ? rawBrake : Math.min(1, rawBrake / 0.3);
-  const brake = clamp01(brakeKey);
-  return { throttle, brake };
+  state.brakeApplied = moveTowards(
+    state.brakeApplied,
+    clamp01(rawBrake),
+    speed < 2 ? 1 : dt / 0.3,
+  );
+  return { throttle, brake: state.brakeApplied };
 }

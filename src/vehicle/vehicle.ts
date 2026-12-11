@@ -68,6 +68,8 @@ export class Vehicle {
   private gripCache = -1;
   /** Throttle ramp limit shared with applyPedalRamps. */
   throttleLimit = 1;
+  throttleApplied = 0;
+  brakeApplied = 0;
   private prevGLong = 0;
   private prevGLat = 0;
   /** Last assist output, exposed for diagnostics/tests. */
@@ -122,6 +124,8 @@ export class Vehicle {
     this.drive.reset();
     this.assists.reset();
     this.throttleLimit = 1;
+    this.throttleApplied = 0;
+    this.brakeApplied = 0;
     this.prevGLong = 0;
     this.prevGLat = 0;
     for (const w of this.wheels) {
@@ -277,8 +281,18 @@ export class Vehicle {
 
     // --- 6..7: drivetrain and per-axle assist state ----------------------
     const driven = this.wheels.filter((w) => w.axle.driveShare > 0);
+    // Engine rpm follows the *turning* speed: road speed while the wheel
+    // rolls, its own spin only when it is actually slipping. Using raw wheel
+    // angular velocity here pins the engine at the limiter in every gear.
     const drivenWheelSpeed = driven.length
-      ? driven.reduce((a, w) => a + w.wheel.angularVelocity, 0) / driven.length
+      ? driven.reduce(
+          (a, w) =>
+            a +
+            (w.wheel.isRolling
+              ? w.wheel.forwardSpeed / w.wheel.radius
+              : w.wheel.angularVelocity),
+          0,
+        ) / driven.length
       : 0;
     const drivenRollingSpeed = driven.length
       ? driven.reduce((a, w) => a + w.wheel.forwardSpeed / w.wheel.radius, 0) / driven.length
