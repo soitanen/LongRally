@@ -98,12 +98,16 @@ function step(car: ReturnType<typeof createCar>, value: CarInput, surface = tarm
   const car = createCar(0, 0, 0);
   while (speedKmh(car) < 70) step(car, input({ throttle: 1 }), gravel);
   let maxSlip = 0;
-  for (let i = 0; i < 25; i++) step(car, input({ throttle: 0.2, steer: 1, handbrake: true }), gravel);
+  // The rear needs ~1 s of handbrake to lock and swing the tail out.
+  for (let i = 0; i < 60; i++) {
+    step(car, input({ throttle: 0.2, steer: 1, handbrake: true }), gravel);
+    maxSlip = Math.max(maxSlip, Math.abs(car.slip));
+  }
   for (let i = 0; i < 100; i++) {
     step(car, input({ throttle: 0.6, steer: -0.5 }), gravel);
     maxSlip = Math.max(maxSlip, Math.abs(car.slip));
   }
-  assert.ok(maxSlip > 0.3, `drift slip ${maxSlip.toFixed(2)} rad`);
+  assert.ok(maxSlip > 0.5, `drift slip ${maxSlip.toFixed(2)} rad`);
   assert.ok(Math.abs(car.slip) < 1.6, 'car should not end in a permanent spin');
   console.log(`drift: peak ${((maxSlip * 180) / Math.PI).toFixed(0)} deg, final ${((car.slip * 180) / Math.PI).toFixed(0)} deg`);
 }

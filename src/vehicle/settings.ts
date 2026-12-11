@@ -189,12 +189,17 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     turningCircle,
     turnCenter,
     maxBrakeTorque: (spec.brakeForce * tireRadius) / 2,
-    maxHandbrakeTorque: (spec.brakeForce * tireRadius) / 2 * 0.65,
+    // The reference car uses 8000 Nm handbrake vs 4000 Nm foot brake. The
+    // stronger handbrake is what actually locks the rear axle for a drift.
+    maxHandbrakeTorque: (spec.brakeForce * tireRadius) / 2 * 2,
     speedLimit: 0,
     dragArea: 0.42 + 0.22 * ((model?.dimensions?.width ?? 1.7) / 1.7),
     axles: [
+      // Brake torque is split by axle load: this car is front-heavy, and the
+      // rear axle unloads further under braking. Giving the rear half of the
+      // torque locks it long before the front.
       makeAxle(frontPosition, frontDrive, 1, 0),
-      makeAxle(rearPosition, rearDrive, 0.5, 1),
+      makeAxle(rearPosition, rearDrive, 0.22, 1),
     ],
     engine: {
       maxTorque,
@@ -223,7 +228,9 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
       steering: 1,
       traction: 0.6,
       drift: 0.7,
-      brakes: 0.7,
+      // Full ABS: a partially applied ABS leaves brake torque above the
+      // tire's peak, which locks the axle and kills its lateral grip.
+      brakes: 1,
     },
   };
 }

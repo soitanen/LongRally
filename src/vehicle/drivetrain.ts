@@ -15,7 +15,8 @@ const IDLE_RETURN_RATE = 1800;
 const CLUTCH_RELEASE_FACTOR = 1.25;
 const LIMITER_BAND = 250;
 const SHIFT_DELAY = 0.4;
-const DIRECTION_CHANGE_SPEED = 1;
+/** Generous tolerance so a slow rollback can still be driven out forwards. */
+const DIRECTION_CHANGE_SPEED = 3;
 const FULL_ENGINE_BRAKE_SHARE = 0.9;
 
 export interface DriveInput {

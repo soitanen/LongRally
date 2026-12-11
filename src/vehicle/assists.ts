@@ -153,7 +153,11 @@ export class AssistState {
 
     // Steering assist: grip limit, reach, lead and roll-over limit.
     const speedSquared = Math.max(1, input.speedSquared);
-    const gripSteer = (input.lateralPeakGrip * 9.81 * input.minTurnRadius) / speedSquared;
+    // Braking unloads the rear axle. Without trimming the requested steer the
+    // front axle builds more yaw moment than the rear can oppose, and the car
+    // spins even under a light trail brake.
+    const brakingGrip = 1 - 0.45 * clamp01(input.brake);
+    const gripSteer = ((input.lateralPeakGrip * 9.81 * input.minTurnRadius) / speedSquared) * brakingGrip;
     const asksMore = Math.abs(input.steer) > Math.abs(this.reach * gripSteer);
     const room = MAX_REACH * gripSteer;
     const reachRate = this.reach < room ? REACH_GROWTH : room < this.reach ? REACH_GROWTH : REACH_DECAY;

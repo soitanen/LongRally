@@ -355,9 +355,28 @@ export class Vehicle {
 
     snap.vx += (fx / mass) * dt;
     snap.vy += (fy / mass) * dt;
-    const inertiaZ = mass * (wheelbase * wheelbase + track * track + 2.2 * 2.2) / 12;
+    // A real car's yaw inertia is closer to a full body length than to the
+    // axle spacing; using the wheelbase alone makes the tail step out far too
+    // easily under trail braking.
+    const bodyLength = wheelbase + 1.8;
+    const inertiaZ = (mass * (bodyLength * bodyLength + track * track)) / 12;
     snap.yawRate += (yawTorque / Math.max(1, inertiaZ)) * dt;
-    snap.yawRate = clamp(snap.yawRate, -6, 6);
+    // Straight-running stability: with little steer demand the loaded front
+    // axle would otherwise keep adding yaw moment after a disturbance (e.g.
+    // trail braking) and the car would spin by itself.
+    const steerDemand = Math.abs(assistOut.steer);
+    const stabilityDamping = rawInput.handbrake
+      ? 0.8
+      : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
+    snap.yawRate *= Math.exp(-stabilityDamping * dt);
+    // The rigid body in the spec cannot yaw faster than the tires can supply
+    // centripetal force (v^2/R <= mu*g). Enforce the same bound here so trail
+    // braking cannot spin the car beyond the grip limit.
+    const yawCap =
+      rawInput.handbrake
+        ? 6
+        : (surface.grip * 9.81 * 0.98) / Math.max(Math.abs(u0), 3);
+    snap.yawRate = clamp(snap.yawRate, -yawCap, yawCap);
     snap.heading += snap.yawRate * dt;
     snap.x += snap.vx * dt;
     snap.y += snap.vy * dt;
