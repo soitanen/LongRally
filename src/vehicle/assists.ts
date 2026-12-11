@@ -190,7 +190,7 @@ export class AssistState {
     const gripSteer = ((input.lateralPeakGrip * 9.81 * input.minTurnRadius) / speedSquared) * brakingGrip;
     const asksMore = Math.abs(input.steer) > Math.abs(this.reach * gripSteer);
     const room = MAX_REACH * gripSteer;
-    const reachRate = this.reach < room ? REACH_GROWTH : room < this.reach ? REACH_GROWTH : REACH_DECAY;
+    const reachRate = asksMore ? REACH_GROWTH : REACH_DECAY;
     this.reach = clamp(moveTowards(this.reach, asksMore ? room : BASE_REACH, reachRate * dt), BASE_REACH, MAX_REACH);
 
     let limited = clamp(input.steer, -this.reach * gripSteer, this.reach * gripSteer);
@@ -292,11 +292,10 @@ export function applyPedalRamps(
   const buildTime = speed < 30 / 3.6 ? 0.6 : lerp(0.6, 1.6, clamp01((speed - 30 / 3.6) / (50 / 3.6)));
   // The ramp is a *time*, not a permanent throttle scale: holding the pedal
   // must eventually reach 100% even at high speed.
-  state.throttleApplied = moveTowards(
-    state.throttleApplied,
-    Math.abs(rawThrottle),
-    dt / Math.max(0.05, buildTime),
-  );
+  // Release immediately; only the build-up is ramped.
+  state.throttleApplied = Math.abs(rawThrottle) < state.throttleApplied
+    ? Math.abs(rawThrottle)
+    : moveTowards(state.throttleApplied, Math.abs(rawThrottle), dt / Math.max(0.05, buildTime));
   let throttle = Math.min(state.throttleApplied, state.throttleLimit);
   throttle = lerp(throttle, Math.abs(rawThrottle), driftIntent);
   if (Math.abs(rawThrottle) < 0.05) {
@@ -304,10 +303,8 @@ export function applyPedalRamps(
   }
   throttle *= signPos(rawThrottle);
 
-  state.brakeApplied = moveTowards(
-    state.brakeApplied,
-    clamp01(rawBrake),
-    speed < 2 ? 1 : dt / 0.3,
-  );
+  state.brakeApplied = clamp01(rawBrake) < state.brakeApplied
+    ? clamp01(rawBrake)
+    : moveTowards(state.brakeApplied, clamp01(rawBrake), speed < 2 ? 1 : dt / 0.3);
   return { throttle, brake: state.brakeApplied };
 }

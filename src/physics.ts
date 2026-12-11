@@ -82,6 +82,8 @@ export interface CarSpec {
   cornerStiffnessRear: number;
   handbrakeGrip: number;
   handbrakeStiffness: number;
+  /** Optional Vehicle Fundamentals settings block from car.json. */
+  vehicle?: unknown;
 }
 
 export interface CarDef {

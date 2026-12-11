@@ -14,7 +14,6 @@ const COAST_RATE = 2600;
 const IDLE_RETURN_RATE = 1800;
 const CLUTCH_RELEASE_FACTOR = 1.25;
 const LIMITER_BAND = 250;
-const SHIFT_DELAY = 0.4;
 /** Generous tolerance so a slow rollback can still be driven out forwards. */
 const DIRECTION_CHANGE_SPEED = 3;
 const FULL_ENGINE_BRAKE_SHARE = 0.9;
@@ -28,6 +27,8 @@ export interface DriveInput {
   drivenRollingSpeed: number;
   /** Direction of travel including sideways sliding, m/s. */
   travelSpeed: number;
+  /** Signed forward speed for the speed limiter, m/s. */
+  speedForward: number;
   grounded: boolean;
   driftIntent: number;
   dt: number;
@@ -52,7 +53,7 @@ export class Drive {
     this.engine = engine;
     this.gearbox = gearbox;
     this.rpm = engine.idleRpm;
-    this.launchRpm = lerp(engine.idleRpm, engine.maxRpm, engine.torqueCurve.peak(0, 1, 128).t);
+    this.launchRpm = lerp(engine.idleRpm, engine.maxRpm, engine.torqueCurve.peakTime());
   }
 
   reset(): void {
@@ -74,7 +75,7 @@ export class Drive {
 
   private shiftAutomatically(rollingSpeed: number, grounded: boolean, driftIntent: number, dt: number): void {
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-    if (!grounded || this.shiftTimer > 0) return;
+    if (this.gear < 0 || !grounded || this.shiftTimer > 0) return;
     const ratio = this.totalRatio();
     const roadRpm = Math.abs(rollingSpeed * ratio) * RAD_PER_SEC_TO_RPM;
     const heldByLimiter = this.isAtLimiter && driftIntent <= 0 && roadRpm > this.engine.maxRpm - LIMITER_BAND;
@@ -83,10 +84,10 @@ export class Drive {
       (roadRpm > Math.min(this.gearbox.shiftUpRpm, this.engine.maxRpm) || heldByLimiter)
     ) {
       this.gear++;
-      this.shiftTimer = SHIFT_DELAY;
+      this.shiftTimer = this.gearbox.shiftDelay;
     } else if (roadRpm < this.gearbox.shiftDownRpm && this.gear > 1) {
       this.gear--;
-      this.shiftTimer = SHIFT_DELAY;
+      this.shiftTimer = this.gearbox.shiftDelay;
     }
   }
 
@@ -98,22 +99,27 @@ export class Drive {
     const ratio = this.totalRatio();
     const gearboxRpm = input.drivenWheelSpeed * ratio * RAD_PER_SEC_TO_RPM;
     const gearboxSpeed = Math.abs(gearboxRpm);
-    const throttleMag = Math.abs(input.throttle);
     const throttle = clamp01(input.throttle * Math.sign(ratio));
     this.rpm = clamp(this.rpm, e.idleRpm, e.maxRpm);
     this.isAtLimiter = false;
 
     let throttleTorque = e.torqueCurve.at(inverseLerp(e.idleRpm, e.maxRpm, this.rpm)) * e.maxTorque * throttle;
-    const clutch = clamp01(throttleMag / CLUTCH_CLOSED_THROTTLE);
+    const clutch = clamp01(throttle / CLUTCH_CLOSED_THROTTLE);
     const clutchReleaseRpm = e.idleRpm * CLUTCH_RELEASE_FACTOR;
     const engineBrake =
+      e.engineBrakeCurve.at(inverseLerp(clutchReleaseRpm, e.maxRpm * FULL_ENGINE_BRAKE_SHARE, gearboxSpeed)) *
       e.engineBrakeTorque *
-      inverseLerp(clutchReleaseRpm, e.maxRpm * FULL_ENGINE_BRAKE_SHARE, gearboxSpeed) *
       Math.sign(gearboxRpm);
 
     if (throttle > 0 && clutch >= 1) {
       const wheelRpm = Math.abs(input.drivenWheelSpeed * ratio) * RAD_PER_SEC_TO_RPM;
       this.rpm = Math.max(wheelRpm, this.launchRpm);
+      // The limiter only matters with a closed clutch; a slipping clutch must
+      // not cut launch torque.
+      if (wheelRpm > e.maxRpm - LIMITER_BAND) {
+        this.isAtLimiter = true;
+        throttleTorque *= inverseLerp(e.maxRpm, e.maxRpm - LIMITER_BAND, wheelRpm);
+      }
     } else if (throttle > 0) {
       this.rpm += throttleTorque * REV_UP_RATE * input.dt;
       this.rpm = moveTowards(this.rpm, Math.max(gearboxSpeed, e.idleRpm), clutch * CLUTCH_PULL_RATE * input.dt);
@@ -123,20 +129,13 @@ export class Drive {
       this.rpm = moveTowards(this.rpm, e.idleRpm, IDLE_RETURN_RATE * input.dt);
     }
 
-    if (throttle > 0) {
-      const wheelRpm = Math.abs(input.drivenWheelSpeed * ratio) * RAD_PER_SEC_TO_RPM;
-      if (wheelRpm > e.maxRpm - LIMITER_BAND) {
-        this.isAtLimiter = true;
-        throttleTorque *= inverseLerp(e.maxRpm, e.maxRpm - LIMITER_BAND, wheelRpm);
-      }
-    }
     this.rpm = clamp(this.rpm, e.idleRpm, e.maxRpm);
 
-    let torque = (throttleTorque * clutch - engineBrake) * ratio;
+    let torque = (throttleTorque * clutch - engineBrake) * ratio * e.efficiency;
     // Speed limit trims only torque pushing in the direction of travel.
     const limit = this.gearbox.speedLimit ?? 0;
-    if (limit > 0 && torque * input.drivenRollingSpeed > 0) {
-      const kmh = Math.abs(input.drivenRollingSpeed) * 3.6;
+    if (limit > 0 && torque * input.speedForward > 0) {
+      const kmh = Math.abs(input.speedForward) * 3.6;
       torque *= inverseLerp(limit, limit - 2, kmh);
     }
     return {
@@ -161,3 +160,4 @@ export function splitAxleTorque(
   const transfer = limitedSlip * Math.abs(torque) * 0.5 * clamp(difference / 2, -1, 1);
   return [left - transfer * direction, right + transfer * direction];
 }
+

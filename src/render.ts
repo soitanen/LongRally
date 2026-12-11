@@ -909,7 +909,10 @@ export class Renderer {
       }
       // model parts
       for (const part of carModel.parts) {
-        const col = resolveModelColor(carModel, (part as any).color, bodyColor);
+        const col =
+          (part as any).color === 'body' && bodyColorOverride
+            ? bodyColorOverride
+            : resolveModelColor(carModel, (part as any).color, bodyColor);
         if (part.type === 'box') {
           drawBox(part.center.x, part.center.y, part.center.z, part.size.x, part.size.y, part.size.z, col, (part as any).topColor ? resolveModelColor(carModel, (part as any).topColor, col) : undefined);
         } else if (part.type === 'cylinder') {

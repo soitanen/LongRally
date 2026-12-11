@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createCar, setAssistsEnabled, simulateCar, speedKmh, speedOf } from '../src/physics';
 
 setAssistsEnabled(true);
-import { generateTrack, queryTrack, sampleAtS, surfaceAt, surfaceParams, type Track } from '../src/track';
+import { generateTrack, queryTrack, sampleAtS, surfaceAt, surfaceParams, terrainHeightAt, type Track } from '../src/track';
+import { setGroundQuery } from '../src/physics';
 import { clamp, wrapAngle } from '../src/math';
 
 /**
@@ -62,6 +63,13 @@ function driveStage(track: Track, seed: number): { time: number; topSpeed: numbe
 const seeds = [1, 2, 3, 42, 123, 2026];
 for (const seed of seeds) {
   const track = generateTrack(seed);
+  // Drive on the real heightmap, like applyTrack() does in the game.
+  const d = 1.0;
+  setGroundQuery((x, y) => ({
+    height: terrainHeightAt(track.terrain, x, y),
+    gx: (terrainHeightAt(track.terrain, x + d, y) - terrainHeightAt(track.terrain, x - d, y)) / (2 * d),
+    gy: (terrainHeightAt(track.terrain, x, y + d) - terrainHeightAt(track.terrain, x, y - d)) / (2 * d),
+  }));
   const run = driveStage(track, seed);
   console.log(
     `seed ${seed}: stage driven in ${Math.floor(run.time / 60)}:${String(Math.round(run.time % 60)).padStart(2, '0')}, ` +

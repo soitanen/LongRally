@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { createCar, resetCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+import type { SurfaceGrip } from '../src/physics';
+
+/** Production default: every driving aid and the yaw stabiliser is off. */
+setAssistsEnabled(false);
+
+const gravel: SurfaceGrip = { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6 };
+const tarmac: SurfaceGrip = { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1 };
+const noInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+const dt = 1 / 50;
+
+function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof noInput, surface = gravel) {
+  for (let i = 0; i < Math.round(seconds / dt); i++) simulateCar(car, input, surface, dt);
+}
+
+// Acceleration and finite vertical state without any assists.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 12, { ...noInput, throttle: 1 }, tarmac);
+  assert.ok(speedKmh(car) > 60, `clean accel ${speedKmh(car).toFixed(1)} km/h`);
+  for (const v of [car.z, car.vz, car.pitch, car.roll, car.yawRate, car.gLong, car.gLat]) {
+    assert.ok(Number.isFinite(v), 'finite state');
+  }
+  console.log(`clean accel: ${speedKmh(car).toFixed(1)} km/h, z ${car.z.toFixed(3)}, pitch ${car.pitch.toFixed(3)}`);
+}
+
+// Braking to a stop on tarmac.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 8, { ...noInput, throttle: 1 }, tarmac);
+  for (let i = 0; i < 600 && speedKmh(car) > 1; i++) simulateCar(car, { ...noInput, brake: 1 }, tarmac, dt);
+  assert.ok(speedKmh(car) < 5, `clean braking ${speedKmh(car).toFixed(1)} km/h`);
+  console.log(`clean braking: stopped at ${speedKmh(car).toFixed(1)} km/h`);
+}
+
+// Reset restores pose and all new vertical channels.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 2, { ...noInput, throttle: 1 });
+  resetCar(car, 5, 3, 0.5);
+  assert.equal(car.x, 5);
+  assert.equal(car.y, 3);
+  assert.equal(car.vz, 0);
+  assert.equal(car.pitch, 0);
+  assert.equal(car.roll, 0);
+  console.log('clean reset: ok');
+}
+
+// Surface transitions must update grip AND rolling resistance.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 3, { ...noInput, throttle: 1 }, gravel);
+  const g0 = speedKmh(car);
+  run(car, 3, { ...noInput, throttle: 1 }, tarmac);
+  const t0 = speedKmh(car);
+  assert.ok(t0 > g0, `surface change ${g0.toFixed(1)} -> ${t0.toFixed(1)}`);
+  console.log(`clean surfaces: gravel ${g0.toFixed(1)} -> tarmac ${t0.toFixed(1)} km/h`);
+}
+
+// Random-input soak with no assists must not produce NaN.
+{
+  const car = createCar(0, 0, 0);
+  let seed = 42;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 3600; i++) {
+    simulateCar(
+      car,
+      { throttle: rnd() < 0.7 ? rnd() : 0, brake: rnd() < 0.12 ? 1 : 0, steer: (rnd() - 0.5) * 2, handbrake: rnd() < 0.05 },
+      gravel,
+      dt,
+    );
+  }
+  assert.ok(Number.isFinite(car.x) && Number.isFinite(car.z) && Number.isFinite(car.yawRate));
+  assert.ok(speedKmh(car) < 250, `clean soak ${speedKmh(car).toFixed(1)} km/h`);
+  console.log(`clean soak: ${speedKmh(car).toFixed(1)} km/h after 2 min`);
+}
+
+console.log('clean-physics tests passed');

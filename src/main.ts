@@ -174,7 +174,9 @@ function normalizeCarSpec(raw: any, fallback: CarSpec, name: string): CarSpec {
     cornerStiffnessRear: asNumber(raw?.cornerStiffnessRear, fallback.cornerStiffnessRear),
     handbrakeGrip: asNumber(raw?.handbrakeGrip, fallback.handbrakeGrip),
     handbrakeStiffness: asNumber(raw?.handbrakeStiffness, fallback.handbrakeStiffness),
-  };
+    // Optional Vehicle Fundamentals override block, consumed by the facade.
+    vehicle: raw?.vehicle && typeof raw.vehicle === 'object' ? raw.vehicle : undefined,
+  } as CarSpec & { vehicle?: unknown };
 }
 
 async function loadCarCatalog(): Promise<void> {
@@ -316,6 +318,8 @@ async function loadBundledTracks(): Promise<BundledTrack[]> {
         halfWidth: parsed.halfWidth,
         geo: parsed.geo ?? null,
         image: parsed.image,
+        terrainPaint: parsed.terrainPaint,
+        terrainDem: parsed.terrainDem,
       };
       out.push({ meta: { id: record.id, seed: record.seed, name: record.name, length: record.length, pointCount: record.pointCount, gravelPct: record.gravelPct, updatedAt: 0 }, record });
     } catch (err) {
@@ -851,7 +855,7 @@ function checkCheckpoints(): void {
   if (query && query.s >= track.checkpoints[nextCp]) {
     splits.push(round(elapsed, 2));
     const bestSplit = best?.splits[nextCp];
-    hud.showSplitInfo(`?? ${nextCp + 1}`, elapsed, bestSplit !== undefined ? elapsed - bestSplit : null);
+    hud.showSplitInfo(`КП ${nextCp + 1}`, elapsed, bestSplit !== undefined ? elapsed - bestSplit : null);
     audio.checkpoint();
     if (bestSplit !== undefined && elapsed <= bestSplit) audio.splitGain();
     else if (bestSplit !== undefined) audio.splitLoss();
@@ -1203,6 +1207,8 @@ async function importTrackFile(file: File): Promise<void> {
       halfWidth: parsed.halfWidth,
       geo: parsed.geo ? { ...parsed.geo } : null,
       image: parsed.image,
+      terrainPaint: parsed.terrainPaint,
+      terrainDem: parsed.terrainDem,
     };
     await saveCustomTrack(record);
     await refreshCustomMetas();

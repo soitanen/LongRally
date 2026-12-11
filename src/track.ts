@@ -1,4 +1,4 @@
-import { clamp, damp, fbm, makeRng, pick, randRange, TAU, wrapAngle } from './math';
+import { clamp, fbm, makeRng, pick, randRange, TAU, wrapAngle } from './math';
 
 export type SurfaceKind = 'gravel' | 'tarmac';
 export type DrivingSurface = SurfaceKind | 'grass' | 'forest';
@@ -660,8 +660,11 @@ export function extractNotes(samples: TrackSample[]): PaceNote[] {
       i++;
       continue;
     }
+    // A run ends when the curvature changes sign: an S-bend must become two
+    // separate pace notes, never one note in the first direction.
+    const runDir = Math.sign(samples[i].curvature);
     let j = i;
-    while (j < samples.length && Math.abs(samples[j].curvature) >= threshold) j++;
+    while (j < samples.length && Math.abs(samples[j].curvature) >= threshold && Math.sign(samples[j].curvature) === runDir) j++;
 
     let runStart = i;
     let runEnd = j;
@@ -671,7 +674,7 @@ export function extractNotes(samples: TrackSample[]): PaceNote[] {
     if (runEnd - runStart >= minRun) {
       const last = notes[notes.length - 1];
       const startS = samples[runStart].s;
-      if (last && startS - last.s < mergeGap) {
+      if (last && last.dir === runDir && startS - (last.s + last.lengthM) < mergeGap) {
         // Same corner, continue it if the direction agrees.
         let sum = 0;
         for (let q = runStart; q < runEnd; q++) {
@@ -760,6 +763,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
   // Distance to road + nearest road Z, filled by splatting samples.
   const dist = new Float32Array(cols * rows);
   const roadZ = new Float32Array(cols * rows);
+  const roadW = new Float32Array(cols * rows);
   dist.fill(1e9);
   for (let i = 0; i < raw.samples.length; i++) {
     const sm = raw.samples[i];
@@ -773,7 +777,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
         const wy = y0 + rr * cell;
         const d = Math.hypot(wx - sm.x, wy - sm.y);
         const idx = rr * cols + cc;
-        if (d < dist[idx]) { dist[idx] = d; roadZ[idx] = sm.z; }
+        if (d < dist[idx]) { dist[idx] = d; roadZ[idx] = sm.z; roadW[idx] = sm.halfWidth ?? 4; }
       }
     }
   }
@@ -784,15 +788,17 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       if (dist[idx] < 1e8) continue;
       let best = Infinity;
       let bz = 0;
+      let bw = 4;
       const wx = x0 + c * cell;
       const wy = y0 + r * cell;
       for (let i = 0; i < raw.samples.length; i += 8) {
         const sm = raw.samples[i];
         const d = (wx - sm.x) * (wx - sm.x) + (wy - sm.y) * (wy - sm.y);
-        if (d < best) { best = d; bz = sm.z; }
+        if (d < best) { best = d; bz = sm.z; bw = sm.halfWidth ?? 4; }
       }
       dist[idx] = Math.sqrt(best);
       roadZ[idx] = bz;
+      roadW[idx] = bw;
     }
   }
 
@@ -818,7 +824,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
       let z = rz * (1 - far * 0.85) + base * (far * 0.85) + shoulder;
       // Flatten very close to road surface.
-      if (d < (raw.samples[0]?.halfWidth ?? 4) + 1.2) z = rz - 0.03;
+      if (d < roadW[idx] + 1.2) z = rz - 0.03;
 
       // Apply editor paint points (world metres).
       if (paint.length) {

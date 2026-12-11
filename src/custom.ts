@@ -205,7 +205,11 @@ function isGeo(value: unknown): value is CustomTrackGeo {
 function isDem(v: unknown): v is TerrainDemGrid {
   if (!v || typeof v !== 'object') return false;
   const g = v as any;
-  return Number.isFinite(g.x0) && Number.isFinite(g.y0) && Number.isFinite(g.cell) && Number.isFinite(g.cols) && Number.isFinite(g.rows) && Array.isArray(g.heights);
+  if (!Number.isFinite(g.x0) || !Number.isFinite(g.y0)) return false;
+  if (!(g.cell > 0)) return false;
+  if (!Number.isInteger(g.cols) || !Number.isInteger(g.rows) || g.cols < 1 || g.rows < 1) return false;
+  if (!Array.isArray(g.heights) || g.heights.length !== g.cols * g.rows) return false;
+  return g.heights.every((h: unknown) => typeof h === 'number' && Number.isFinite(h));
 }
 export function trackToFile(track: CustomTrack, imageDataUrl: string | null): CustomTrackFile {
   return {

@@ -50,6 +50,10 @@ export interface EngineSettings {
   idleRpm: number;
   maxRpm: number;
   engineBrakeTorque: number;
+  /** Normalised engine-braking curve from car.json. */
+  engineBrakeCurve: Curve;
+  /** Drivetrain efficiency (fraction of torque reaching the wheels). */
+  efficiency: number;
   inertia: number;
 }
 
@@ -146,8 +150,9 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
 
   const frontPosition = frontAxle;
   const rearPosition = -rearAxle;
-  const turnCenter = (rearPosition - frontPosition) / 2;
-  const turningCircle = clamp((10.4 * wheelbase) / 2.77, 8, 13);
+  // The spec puts the turn centre on the rear axle, not between axles.
+  const turnCenter = rearPosition;
+  const turningCircle = clamp((2 * wheelbase) / Math.max(0.1, Math.tan(spec.maxSteer)) * 1.35, 8, 14);
 
   const torquePoints = spec.torqueCurve.slice().sort((a, b) => a[0] - b[0]);
   const maxTorque = Math.max(1, ...torquePoints.map((p) => p[1]));
@@ -170,8 +175,16 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     spec.redlineRpm - 300,
     Math.max(spec.redlineRpm * 0.88, peakPowerRpm * 1.03),
   );
-  // The reference car uses 60 Nm of engine braking against 320 Nm peak torque.
-  const engineBrakeTorque = Math.max(1, maxTorque * 0.27);
+  const ebPoints = spec.engineBraking.slice().sort((a, b) => a[0] - b[0]);
+  const engineBrakeTorque = Math.max(1, ...ebPoints.map((p) => p[1]));
+  const engineBrakeCurve = curveFromPoints(
+    ebPoints.map(([rpm, tq]) => [
+      clamp((rpm - spec.idleRpm) / Math.max(1, curveMaxRpm - spec.idleRpm), 0, 1),
+      // Scale the measured curve to the reference car's transmission losses;
+      // the raw VAZ braking curve is far stronger than the spec's.
+      tq * 0.45 / engineBrakeTorque,
+    ] as [number, number]),
+  );
 
   const tire = defaultTire();
   const makeAxle = (position: number, driveShare: number, brakeShare: number, handbrakeShare: number): AxleSettings => ({
@@ -209,7 +222,7 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     maxHandbrakeTorque: (spec.brakeForce * tireRadius) / 2 * 2,
     speedLimit: 0,
     // Tuned so the VAZ tops out at ~145 km/h in 4th on clean tarmac.
-    dragArea: 0.38 + 0.18 * ((model?.dimensions?.width ?? 1.7) / 1.7),
+    dragArea: 0.44 + 0.20 * ((model?.dimensions?.width ?? 1.7) / 1.7),
     axles: [
       // Brake torque is split by axle load: this car is front-heavy, and the
       // rear axle unloads further under braking. Giving the rear half of the
@@ -229,6 +242,8 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
       idleRpm: spec.idleRpm,
       maxRpm: spec.redlineRpm,
       engineBrakeTorque,
+      engineBrakeCurve,
+      efficiency: spec.efficiency,
       inertia: 0.2,
     },
     gearbox: {
@@ -266,7 +281,7 @@ export function mergeVehicleSettings(base: VehicleSettings, raw: any): VehicleSe
     dragArea: num(raw.dragArea, base.dragArea),
     assists: { ...base.assists, ...(raw.assists ?? {}) },
     engine: { ...base.engine, ...(raw.engine ?? {}) },
-    gearbox: { ...base.gearbox, ...(raw.gearbox ?? {}) },
+    gearbox: { ...base.gearbox, ...(raw.gearbox ?? {}), speedLimit: num(raw.speedLimit, num(raw.gearbox?.speedLimit, base.gearbox.speedLimit)) },
     axles: base.axles.map((axle, i) => {
       const a = Array.isArray(raw.axles) ? raw.axles[i] : undefined;
       return a ? { ...axle, ...a } : axle;

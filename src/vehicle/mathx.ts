@@ -103,6 +103,20 @@ export class Curve {
     );
   }
 
+  /** Peak key value (the spec uses the key, not a sampled maximum). */
+  peakValue(): number {
+    let best = this.keys.length ? this.keys[0][1] : 0;
+    for (const k of this.keys) if (k[1] > best) best = k[1];
+    return best;
+  }
+
+  /** Time of the highest key. */
+  peakTime(): number {
+    let bestKey = this.keys[0];
+    for (const k of this.keys) if (k[1] > bestKey[1]) bestKey = k;
+    return bestKey ? bestKey[0] : 0;
+  }
+
   /** Peak value and the input where it occurs, sampled on [lo, hi]. */
   peak(lo: number, hi: number, samples = 64): { t: number; value: number } {
     let bt = lo;

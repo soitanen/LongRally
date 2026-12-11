@@ -41,7 +41,7 @@ class SlipSearch {
   private readonly grips: Float32Array;
 
   constructor(curve: Curve) {
-    this.peakSlip = Math.max(0.01, curve.peak(0, 1, 128).t);
+    this.peakSlip = Math.max(0.01, curve.peakTime());
     this.grips = new Float32Array((1 << SlipSearch.STEPS) - 1);
     this.fill(curve, 0, 0, this.peakSlip);
   }
@@ -92,6 +92,8 @@ export interface WheelStepInput {
   suspensionForce: number;
   /** Contact normal in local coordinates (usually (0,0,1)). */
   normal: Vec3;
+  /** Axle drive share (0 = not driven), used by the spin hysteresis. */
+  driveShare: number;
   /** Drive torque on this wheel, N*m. */
   driveTorque: number;
   /** Brake torque from the pedal on this wheel, N*m. */
@@ -156,11 +158,11 @@ export class TireWheel {
   }
 
   private recomputePeaks(): void {
-    this.longitudinalPeakSlip = Math.max(0.01, this.settings.longitudinal.peak(0, 1, 128).t);
-    const peakAngle = this.settings.lateral.peak(0, 1, 128).t * HALF_PI;
+    this.longitudinalPeakSlip = Math.max(0.01, this.settings.longitudinal.peakTime());
+    const peakAngle = this.settings.lateral.peakTime() * HALF_PI;
     this.lateralPeakSlip = Math.tan(Math.max(peakAngle, 0.5 * Math.PI / 180));
-    this.longitudinalPeakGrip = this.settings.longitudinal.peak(0, 1, 128).value;
-    this.lateralPeakGrip = this.settings.lateral.peak(0, 1, 128).value;
+    this.longitudinalPeakGrip = this.settings.longitudinal.peakValue();
+    this.lateralPeakGrip = this.settings.lateral.peakValue();
   }
 
   get lateralPeak(): number { return this.lateralPeakGrip; }
@@ -194,6 +196,7 @@ export class TireWheel {
     const isOverloaded = torque > SPIN_OVERLOAD * peakTorque;
     const isLoose =
       this.hasOwnSpin &&
+      this.driveShareThisStep > 0 &&
       (torque > peakTorque ||
         Math.abs(slipSpeed) > Math.max(this.longitudinalPeakSlip * forwardSpeedAbs, MIN_SPIN_SPEED));
     this.isSpinning = isOverloaded || isLoose;
@@ -297,6 +300,7 @@ export class TireWheel {
 
   private drivelineInertiaThisStep = 0;
   private forwardSpeedThisStep = 0;
+  private driveShareThisStep = 0;
 
   /** Advance tire forces and wheel spin. Returns the force to apply at the contact. */
   simulate(input: WheelStepInput): TireForce {
@@ -306,6 +310,7 @@ export class TireWheel {
       load,
       suspensionForce,
       normal,
+      driveShare,
       driveTorque,
       brakeTorque,
       handbrakeTorque,
@@ -318,6 +323,7 @@ export class TireWheel {
 
     this.drivelineInertiaThisStep = drivelineInertia;
     this.forwardSpeedThisStep = forwardSpeed;
+    this.driveShareThisStep = driveShare;
     this.forwardSpeed = forwardSpeed;
 
     // ABS is applied before tire forces, using last step's cornering grip.
@@ -356,8 +362,9 @@ export class TireWheel {
       this.isHolding = false;
     }
 
-    const rollingResistance =
-      -this.settings.rollingResistance * load * clamp(forwardSpeed / ROLLING_RESISTANCE_SPEED, -1, 1);
+    const rollingResistance = grounded && load > 0
+      ? -this.settings.rollingResistance * load * clamp(forwardSpeed / ROLLING_RESISTANCE_SPEED, -1, 1)
+      : 0;
     const normalForce = grounded ? suspensionForce * Math.max(0, normal.z) : 0;
     const force: TireForce = {
       normal: normalForce,
@@ -368,23 +375,26 @@ export class TireWheel {
     };
 
     // Wheel spin: force uses the previous angular velocity, spin is updated after.
-    if (this.isRolling && grounded) {
+    if (grounded && !this.isSpinning) {
       this.angularVelocity = forwardSpeed / this.radius + (effectiveDrive / this.inertia) * dt;
     } else if (grounded) {
-      const inertia = this.hasOwnSpin ? this.inertia + drivelineInertia : this.inertia;
+      const inertia = this.inertia + drivelineInertia;
       const start = this.hasOwnSpin ? this.angularVelocity : this.shownAngularVelocity;
       this.angularVelocity =
         start + ((effectiveDrive - this.longitudinalGrip * load * this.radius) / Math.max(1e-5, inertia)) * dt;
       this.angularVelocity = moveTowards(
         this.angularVelocity,
         forwardSpeed / this.radius,
-        (spinBrake / Math.max(1e-5, this.inertia)) * dt,
+        (spinBrake / Math.max(1e-5, inertia)) * dt,
       );
     } else {
+      // Airborne: throttle still spins the wheel up, drag uses full inertia.
+      const inertia = this.inertia + drivelineInertia;
+      this.angularVelocity += (effectiveDrive / Math.max(1e-5, inertia)) * dt;
       this.angularVelocity = moveTowards(
         this.angularVelocity,
         0,
-        (AIRBORNE_DRAG_TORQUE / this.inertia) * dt,
+        (AIRBORNE_DRAG_TORQUE / Math.max(1e-5, inertia)) * dt,
       );
     }
     this.hasOwnSpin = !grounded || this.isSpinning;
@@ -407,3 +417,4 @@ export class TireWheel {
     return force;
   }
 }
+

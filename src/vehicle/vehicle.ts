@@ -80,6 +80,7 @@ export class Vehicle {
   readonly groundState: { value: number; heading: number };
   private acc = 0;
   private gripCache = -1;
+  private rollingCache = -1;
   /** Throttle ramp limit shared with applyPedalRamps. */
   throttleLimit = 1;
   throttleApplied = 0;
@@ -165,8 +166,9 @@ export class Vehicle {
 
   /** Rebuild tire curves when the surface grip changes. */
   private applySurface(surface: SurfaceGrip): void {
-    if (Math.abs(surface.grip - this.gripCache) < 0.001) return;
+    if (Math.abs(surface.grip - this.gripCache) < 0.001 && Math.abs(surface.rolling - this.rollingCache) < 0.001) return;
     this.gripCache = surface.grip;
+    this.rollingCache = surface.rolling;
     for (const w of this.wheels) {
       const base = w.axle.tire;
       w.wheel.setTire({
@@ -307,10 +309,9 @@ export class Vehicle {
       // a teleport or lift must not produce a huge damper impulse.
       const compressionSpeed = -mountVz;
       w.grounded = w.compression > 1e-4;
-      w.suspensionForce = Math.max(
-        0,
-        w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed,
-      );
+      w.suspensionForce = w.grounded
+        ? Math.max(0, w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed)
+        : 0;
       // The tire's vertical load is the full suspension force (spring + damper
       // + anti-roll), exactly as in the reference model.
       w.load = w.suspensionForce;
@@ -354,6 +355,7 @@ export class Vehicle {
       drivenWheelSpeed,
       drivenRollingSpeed,
       travelSpeed: u0,
+      speedForward: u0,
       grounded: driven.some((w) => w.grounded),
       driftIntent: assistOut.driftIntent,
       dt,
@@ -367,6 +369,8 @@ export class Vehicle {
     let fx = 0;
     let fy = 0;
     let yawTorque = 0;
+    let pitchTire = 0;
+    let rollTire = 0;
 
     for (let a = 0; a < s.axles.length; a++) {
       const axle = s.axles[a];
@@ -410,6 +414,7 @@ export class Vehicle {
             load: w.load,
             suspensionForce: w.load,
             normal,
+            driveShare: w.axle.driveShare,
             driveTorque: i === 0 ? leftT : rightT,
             brakeTorque,
             handbrakeTorque,
@@ -431,6 +436,11 @@ export class Vehicle {
         const fxCar = w.force.longitudinal * cs - w.force.lateral * sn;
         const fyCar = w.force.longitudinal * sn + w.force.lateral * cs;
         yawTorque += w.localX * fyCar - w.localY * fxCar;
+        // Tire forces act at the contact point below the centre of mass, so
+        // they create the real weight transfer (squat/dive/roll), not just yaw.
+        const contactH = Math.max(0.01, snap.z + s.com.z - w.groundSample.height);
+        pitchTire += contactH * fxCar;
+        rollTire += contactH * fyCar;
       }
       if (reverseSpin && isRearAxle) {
         // Reversing rotates the car opposite to the steering input.
@@ -454,6 +464,8 @@ export class Vehicle {
     snap.vz *= Math.exp(-0.02 * dt);
     snap.z += snap.vz * dt;
 
+    pitchTorque += pitchTire;
+    rollTorque += rollTire;
     const bodyLength = wheelbase + 1.8;
     const inertiaPitch = (mass * (bodyLength * bodyLength + 1.44)) / 12;
     const inertiaRoll = (mass * (track * track + 1.44)) / 12;
