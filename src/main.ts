@@ -123,6 +123,92 @@ let goTimer = 0;
 let ghostIndex = 0;
 let ghostPose: { x: number; y: number; heading: number } | null = null;
 let recording: GhostFrame[] = [];
+
+interface ReplayPose {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+}
+
+interface ReplayState {
+  t: number;
+  pose: ReplayPose;
+  camFrom: { x: number; y: number; z: number };
+  camTo: { x: number; y: number; z: number };
+  camT: number;
+  nextAt: number;
+  look: { x: number; y: number; z: number };
+}
+
+let replay: ReplayState | null = null;
+
+function stopReplay(): void {
+  replay = null;
+  camera.replay = null;
+  hud.overlay.classList.remove('replay');
+  hud.hud.classList.remove('replay');
+}
+
+function replayPoseAt(t: number, trackRef: Track): ReplayPose {
+  const frames = recording;
+  if (!frames.length) return { x: car.x, y: car.y, z: car.z, heading: car.heading };
+  let i = 0;
+  while (i < frames.length - 2 && frames[i + 1].t < t) i++;
+  const a = frames[i];
+  const b = frames[i + 1] ?? a;
+  const span = Math.max(0.001, b.t - a.t);
+  const k = Math.max(0, Math.min(1, (t - a.t) / span));
+  const x = a.x + (b.x - a.x) * k;
+  const y = a.y + (b.y - a.y) * k;
+  return { x, y, z: terrainHeightAt(trackRef.terrain, x, y), heading: a.h + (b.h - a.h) * k };
+}
+
+function pickReplayCamera(trackRef: Track, pose: ReplayPose): { x: number; y: number; z: number } {
+  const q = queryTrack(trackRef, pose.x, pose.y);
+  const aheadM = 50 + Math.random() * 150;
+  const idx = Math.min(trackRef.samples.length - 1, q.index + Math.round(aheadM / 3));
+  const sm = trackRef.samples[idx];
+  const offset = (5 + Math.random() * 25) * (Math.random() < 0.5 ? -1 : 1);
+  const height = 1 + Math.random() * 4;
+  return {
+    x: sm.x + sm.nx * offset,
+    y: sm.y + sm.ny * offset,
+    z: (sm.z ?? terrainHeightAt(trackRef.terrain, sm.x, sm.y)) + height,
+  };
+}
+
+function updateReplay(dt: number, trackRef: Track): void {
+  if (!replay) return;
+  replay.t += dt;
+  if (replay.t > elapsed + 0.5) replay.t = 0;
+  replay.pose = replayPoseAt(replay.t, trackRef);
+  if (replay.t >= replay.nextAt) {
+    replay.camFrom = { ...replay.camTo };
+    replay.camTo = pickReplayCamera(trackRef, replay.pose);
+    replay.camT = 0;
+    replay.nextAt = replay.t + 3 + Math.random() * 3;
+  }
+  replay.camT = Math.min(1, replay.camT + dt / 1.8);
+  const k = replay.camT * replay.camT * (3 - 2 * replay.camT);
+  const pos = {
+    x: replay.camFrom.x + (replay.camTo.x - replay.camFrom.x) * k,
+    y: replay.camFrom.y + (replay.camTo.y - replay.camFrom.y) * k,
+    z: replay.camFrom.z + (replay.camTo.z - replay.camFrom.z) * k,
+  };
+  const damp = 1 - Math.exp(-4 * dt);
+  replay.look.x += (replay.pose.x - replay.look.x) * damp;
+  replay.look.y += (replay.pose.z + 1.1 - replay.look.y) * damp;
+  replay.look.z += (replay.pose.y - replay.look.z) * damp;
+  // three.js mapping: world x -> x, world height -> y, world y -> z.
+  camera.replay = {
+    pos: { x: pos.x, y: pos.z, z: pos.y },
+    look: { x: replay.look.x, y: replay.look.y, z: replay.look.z },
+  };
+  camera.x = replay.pose.x;
+  camera.y = replay.pose.y;
+  camera.z = replay.pose.z;
+}
 let recordTimer = 0;
 let clock = 0;
 let treeBuffer: Tree[] = [];
@@ -392,6 +478,7 @@ async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boole
 }
 
 function applyTrack(generated: Track, returnToMenu: boolean): void {
+  stopReplay();
   track = generated;
   // Feed the real heightmap to the suspension model (raycast replacement).
   const d = 1.0;
@@ -413,6 +500,7 @@ function applyTrack(generated: Track, returnToMenu: boolean): void {
 
 function showMenuNow(): void {
   if (!track) return;
+  stopReplay();
   phase = 'menu';
   hud.showMenu(track, best, {
     customTracks: customMetas,
@@ -638,6 +726,7 @@ function trafficRenderList(): RenderTrafficCar[] {
 }
 function resetRun(): void {
   if (!track) return;
+  stopReplay();
   const spawnIndex = indexAtS(track, Math.max(2, track.startS - 6));
   const sample = track.samples[spawnIndex];
   resetCar(car, sample.x, sample.y, Math.atan2(sample.dirY, sample.dirX));
@@ -741,6 +830,21 @@ function finishRun(): void {
     penalties,
   });
   audio.finish();
+
+  // Rally-style post-stage replay of the run we just completed.
+  const firstPose = replayPoseAt(0, track);
+  const cam = pickReplayCamera(track, firstPose);
+  replay = {
+    t: 0,
+    pose: firstPose,
+    camFrom: { ...cam },
+    camTo: { ...cam },
+    camT: 1,
+    nextAt: 3 + Math.random() * 2,
+    look: { x: firstPose.x, y: firstPose.z + 1.1, z: firstPose.y },
+  };
+  hud.overlay.classList.add('replay');
+  hud.hud.classList.add('replay');
 }
 
 function pause(): void {
@@ -864,6 +968,7 @@ function update(dt: number): void {
   }
 
   if (phase === 'finished') {
+    if (track && replay) updateReplay(dt, track);
     audio.update(audioParams(true));
     return;
   }
@@ -1049,8 +1154,21 @@ function handleKeys(): void {
 
 function render(): void {
   // Physics runs at 50 Hz; interpolate the pose for a smooth image at any FPS.
-  const renderCar: CarState = { ...car };
-  debugVehicle(car)?.interpolateRender(renderCar);
+  const renderCar: CarState = replay
+    ? {
+        ...car,
+        x: replay.pose.x,
+        y: replay.pose.y,
+        z: replay.pose.z,
+        heading: replay.pose.heading,
+        steer: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yawRate: 0,
+      }
+    : { ...car };
+  if (!replay) debugVehicle(car)?.interpolateRender(renderCar);
   renderer.draw({
     car: renderCar,
     camera,
@@ -1061,7 +1179,7 @@ function render(): void {
     brake: controls.brake,
     handbrake: controls.handbrake,
     ghost: phase === 'running' || phase === 'paused' ? ghostPose : null,
-    traffic: (phase === 'running' || phase === 'paused' || phase === 'countdown' || phase === 'finished') ? trafficRenderList() : [],
+    traffic: (!replay && (phase === 'running' || phase === 'paused' || phase === 'countdown' || phase === 'finished')) ? trafficRenderList() : [],
     time: clock,
     carModel: modelForCar(getActiveCarId()),
   });
@@ -1284,6 +1402,8 @@ Object.assign(window, {
         world: renderer.worldInfo(),
         cam: { x: camera.x, y: camera.y, z: camera.z, viewHeading: camera.viewHeading, distance: camera.distance, height: camera.height },
         assists: { ...assistToggles, ...assistParams },
+        cameraMode: camera.mode,
+        cameraReplay: camera.replay ? { ...camera.replay } : null,
       };
     },
     teleport(s: number) {

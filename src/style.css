@@ -1072,6 +1072,45 @@ kbd {
   }
 }
 
+/* Post-stage replay keeps the results out of the way of the camera. */
+#hud.replay .assist-panel,
+#hud.replay .hud-note {
+  display: none;
+}
+
+#overlay[data-mode="results"].replay {
+  align-items: flex-end;
+  justify-content: flex-start;
+  background: none;
+  backdrop-filter: none;
+}
+
+#overlay.replay .results-screen {
+  margin: 0 0 22px 26px;
+  max-width: 330px;
+  gap: 3px;
+  text-align: left;
+  align-items: flex-start;
+  transform: scale(0.82);
+  transform-origin: bottom left;
+}
+
+#overlay.replay .card-screen h2 {
+  font-size: 22px;
+}
+
+#overlay.replay .finish-time {
+  font-size: 34px;
+}
+
+#overlay.replay .splits {
+  font-size: 10px;
+}
+
+#overlay.replay .result-actions {
+  gap: 6px;
+}
+
 /* ---------- Pause / results ---------- */
 
 .card-screen {

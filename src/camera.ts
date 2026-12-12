@@ -18,6 +18,8 @@ export interface Camera {
   mode: number;
   /** Individual field of view (degrees) for each preset. */
   fovs: number[];
+  /** Post-stage replay camera override (world metres, three.js coordinates). */
+  replay?: { pos: { x: number; y: number; z: number }; look: { x: number; y: number; z: number } } | null;
   /** Chase-cam parameters (metres / radians). */
   distance: number;
   height: number;
@@ -36,6 +38,7 @@ export function createCamera(x: number, y: number, baseZoom: number): Camera {
     viewHeading: 0,
     mode: 0,
     fovs: [60, 60, 75, 85],
+    replay: null,
     distance: 16,
     height: 8.5,
     pitch: 0.52,

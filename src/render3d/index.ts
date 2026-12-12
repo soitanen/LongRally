@@ -355,6 +355,15 @@ export class Renderer {
     const cam = scene.camera;
     const mode = clamp(cam.mode | 0, 0, 3);
     const fov = clamp(cam.fovs?.[mode] ?? 60, 35, 110);
+    if (cam.replay) {
+      if (this.camera.fov !== 65) {
+        this.camera.fov = 65;
+        this.camera.updateProjectionMatrix();
+      }
+      this.camera.position.set(cam.replay.pos.x, cam.replay.pos.y, cam.replay.pos.z);
+      this.camera.lookAt(cam.replay.look.x, cam.replay.look.y, cam.replay.look.z);
+      return;
+    }
     if (this.camera.fov !== fov) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
