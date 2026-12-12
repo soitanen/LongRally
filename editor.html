@@ -21,6 +21,7 @@
         />
         <div class="top-actions">
           <button id="btn-image" class="ghost" type="button">Снимок</button>
+          <button id="btn-mode-empty" class="ghost" type="button" title="Рисовать трассу без подложки">Без снимка</button>
           <button id="btn-import" class="ghost" type="button">Импорт</button>
           <button id="btn-export" class="ghost" type="button" title="Скачать трассу в JSON-файл">Экспорт</button>
           <button id="btn-new" class="ghost" type="button">Новая</button>
@@ -32,6 +33,13 @@
 
       <main id="stage">
         <canvas id="editor-canvas"></canvas>
+        <canvas id="editor-3d" class="hidden"></canvas>
+
+        <div class="view-switch">
+          <button id="view-2d" class="active" type="button">2D</button>
+          <button id="view-3d" type="button">3D</button>
+          <span id="view-3d-hint">WASD — полёт · E/C — высота · ПКМ — взгляд</span>
+        </div>
 
                 <div class="tool-rail">
           <button id="tool-select" class="tool" type="button" title="Выделение / перетаскивание (1)">◎</button>
@@ -39,6 +47,11 @@
           <button id="tool-calibrate" class="tool" type="button" title="Масштаб (5)">↔</button>
           <button id="tool-height" class="tool" type="button" title="Высота дороги: выбрать точку и задать Z (3)">Z↕</button>
           <button id="tool-terrain" class="tool" type="button" title="Рельеф кистью: ЛКМ вверх, ПКМ вниз (4)">⛰</button>
+          <button id="tool-house" class="tool" type="button" title="Поставить деревенский дом">⌂</button>
+          <button id="tool-spectator" class="tool" type="button" title="Поставить зрителя">☺</button>
+          <button id="tool-car" class="tool" type="button" title="Поставить припаркованную машину">▭</button>
+          <button id="tool-forest" class="tool" type="button" title="Полигон леса — здесь растут деревья">♠</button>
+          <button id="tool-field" class="tool" type="button" title="Полигон поля — деревьев не будет">▤</button>
           <span class="rail-sep"></span>
           <button id="btn-undo" class="tool" type="button" title="Отменить (Ctrl+Z)">↶</button>
           <button id="btn-redo" class="tool" type="button" title="Повторить (Ctrl+Y)">↷</button>
@@ -120,6 +133,10 @@
               <input id="show-relief" type="checkbox" checked />
               <span class="row-label">Показать рельеф (цвет)</span>
             </label>
+            <label class="row" style="margin-top:6px; display:flex; gap:8px; align-items:center;">
+              <input id="show-raw-dem" type="checkbox" />
+              <span class="row-label">Сетка DEM и «сырые» высоты без сглаживания</span>
+            </label>
             <div class="notice">1 — выделение, 2 — добавить точки, 3 — высота точки (клик по точке + ползунок Z), 4 — кисть рельефа (ЛКМ вверх, ПКМ вниз).</div>
           </section>
 <section class="panel">
@@ -168,6 +185,7 @@
             <div class="empty-actions">
               <button id="btn-image-empty" class="accent big" type="button">Загрузить снимок</button>
               <button id="btn-geo-empty" class="ghost big" type="button">Спутник по координатам</button>
+              <button id="btn-mode-empty-card" class="ghost big" type="button">Рисовать без снимка</button>
             </div>
             <span class="empty-hint">Esri World Imagery · масштаб автоматически</span>
             <span class="empty-hint">или перетащите PNG / JPG в окно</span>

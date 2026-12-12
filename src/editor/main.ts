@@ -4,6 +4,7 @@ import { clamp } from '../math';
 import {
   buildCustomRaw,
   extractNotes,
+  generateCustomTrack,
   sanitizeDemGrid,
   type CustomTrackPoint,
   type RawTrack,
@@ -19,10 +20,13 @@ import {
   saveCustomTrack,
   trackFileName,
   trackToFile,
+  type AreaPolygon,
+  type CustomProp,
   type CustomTrack,
   type CustomTrackGeo,
   type CustomTrackMeta,
 } from '../custom';
+import { Renderer } from '../render3d';
 import {
   GEO_ZOOM,
   SAT_PROVIDER,
@@ -33,7 +37,7 @@ import {
   metresPerPixel,
 } from './geo';
 
-type Tool = 'select' | 'trace' | 'calibrate' | 'height' | 'terrain';
+type Tool = 'select' | 'trace' | 'calibrate' | 'height' | 'terrain' | 'house' | 'spectator' | 'car' | 'forest' | 'field';
 
 interface TerrainPaintPoint { x:number; y:number; z:number; r:number; }
 interface Snapshot {
@@ -43,6 +47,9 @@ interface Snapshot {
   calibrated: boolean;
   terrainPaint: TerrainPaintPoint[];
   terrainDem: null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] };
+  props: CustomProp[];
+  areas: AreaPolygon[];
+  mode: 'image' | 'geo' | 'empty';
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -54,6 +61,7 @@ function byId<T extends HTMLElement>(id: string): T {
 const canvas = byId<HTMLCanvasElement>('editor-canvas');
 const ctx = canvas.getContext('2d');
 if (!ctx) throw new Error('Canvas 2D is not available');
+const canvas3d = byId<HTMLCanvasElement>('editor-3d');
 const sidePanel = document.querySelector('.side') as HTMLElement;
 const emptyState = byId<HTMLDivElement>('empty-state');
 const nameInput = byId<HTMLInputElement>('track-name');
@@ -109,7 +117,19 @@ const state = {
   terrainDem: null as null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] },
   brushRadius: 25,
   brushStrength: 2,
+  props: [] as CustomProp[],
+  areas: [] as AreaPolygon[],
+  mode: 'image' as 'image' | 'geo' | 'empty',
 };
+
+/** Free-flying editor camera and 2D/3D switch. */
+const freeCam = { x: 0, y: 8, z: 22, yaw: 0, pitch: -0.25 };
+let viewMode: '2d' | '3d' = '2d';
+let renderer3d: Renderer | null = null;
+let model3dDirty = true;
+let pendingPolygon: Array<{ x: number; y: number }> | null = null;
+const flyKeys = new Set<string>();
+let lookDrag: { mx: number; my: number } | null = null;
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
 let preview: RawTrack | null = null;
@@ -131,6 +151,7 @@ let toastTimer = 0;
 /* ---------- boot ---------- */
 
 resizeCanvas();
+renderer3d = new Renderer(canvas3d, { resizeToCanvas: true });
 fitView();
 bindUi();
 initGeoInputs();
@@ -138,10 +159,77 @@ void refreshTracks();
 refreshPreview();
 requestAnimationFrame(frame);
 
+let lastFrameTime = performance.now();
+
 function frame(): void {
-  if (canvas.clientWidth !== viewW || canvas.clientHeight !== viewH) resizeCanvas();
-  drawScene();
+  const now = performance.now();
+  const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+  lastFrameTime = now;
+  if (viewMode === '2d') {
+    if (canvas.clientWidth !== viewW || canvas.clientHeight !== viewH) resizeCanvas();
+    drawScene();
+  } else {
+    updateFly(dt);
+    if (model3dDirty && preview) rebuildEditorModel();
+    renderer3d?.resizeNow();
+    renderer3d?.setFreeCamera(freeCam, freeCam.yaw, freeCam.pitch);
+    renderer3d?.renderFree();
+  }
   requestAnimationFrame(frame);
+}
+
+function updateFly(dt: number): void {
+  const speed = (flyKeys.has('ShiftLeft') || flyKeys.has('ShiftRight') ? 60 : 22) * dt;
+  const forward = flyKeys.has('KeyW') ? 1 : flyKeys.has('KeyS') ? -1 : 0;
+  const right = flyKeys.has('KeyD') ? 1 : flyKeys.has('KeyA') ? -1 : 0;
+  const up = flyKeys.has('KeyE') ? 1 : flyKeys.has('KeyC') ? -1 : 0;
+  freeCam.x += (Math.cos(freeCam.yaw) * forward + Math.sin(freeCam.yaw) * right) * speed;
+  freeCam.z += (Math.sin(freeCam.yaw) * forward - Math.cos(freeCam.yaw) * right) * speed;
+  freeCam.y = clamp(freeCam.y + up * speed, -50, 600);
+}
+
+function rebuildEditorModel(): void {
+  if (!renderer3d || state.points.length < 2) return;
+  try {
+    const track = generateCustomTrack(
+      {
+        points: state.points,
+        scale: state.scale,
+        halfWidth: state.halfWidth,
+        terrainPaint: state.terrainPaint,
+        terrainDem: state.terrainDem as any,
+        props: state.props,
+        areas: state.areas,
+      },
+      { name: state.name, seed: state.seed || 1, customId: 'editor-preview' },
+    );
+    renderer3d.setTrack(track);
+    renderer3d.setGridVisible((document.getElementById('show-raw-dem') as HTMLInputElement | null)?.checked ?? false);
+    model3dDirty = false;
+  } catch (err) {
+    console.warn('[editor] 3D preview failed', err);
+  }
+}
+
+function setView(mode: '2d' | '3d'): void {
+  viewMode = mode;
+  canvas.classList.toggle('hidden', mode === '3d');
+  canvas3d.classList.toggle('hidden', mode !== '3d');
+  byId('view-2d').classList.toggle('active', mode === '2d');
+  byId('view-3d').classList.toggle('active', mode === '3d');
+  if (mode === '3d') {
+    model3dDirty = true;
+    if (!lookDrag) {
+      const first = state.points[0];
+      if (first) {
+        freeCam.x = first.x * state.scale;
+        freeCam.z = first.y * state.scale;
+        freeCam.y = 20;
+        freeCam.yaw = 0;
+        freeCam.pitch = -0.35;
+      }
+    }
+  }
 }
 
 function resizeCanvas(): void {
@@ -206,6 +294,7 @@ function refreshPreview(): void {
   updateStats();
   updateHint();
   updateEmptyState();
+  model3dDirty = true;
 }
 
 function syncPointEditors(): void {
@@ -365,7 +454,7 @@ function updateHint(): void {
 function updateEmptyState(): void {
   emptyState.classList.toggle(
     'hidden',
-    Boolean(state.image) || Boolean(state.geo) || state.points.length > 0,
+    Boolean(state.image) || Boolean(state.geo) || state.points.length > 0 || state.mode === 'empty',
   );
 }
 
@@ -551,6 +640,79 @@ function drawHeightLabels(): void {
   c.restore();
 }
 
+function drawAreas(): void {
+  const c = ctx!;
+  const drawPoly = (points: Array<{x:number;y:number}>, fill: string, stroke: string) => {
+    if (points.length < 2) return;
+    c.beginPath();
+    c.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) c.lineTo(points[i].x, points[i].y);
+    c.closePath();
+    c.fillStyle = fill;
+    c.fill();
+    c.strokeStyle = stroke;
+    c.lineWidth = 2 / cam.zoom;
+    c.stroke();
+  };
+  for (const area of state.areas) {
+    drawPoly(area.points, area.kind === 'forest' ? 'rgba(40,110,45,0.28)' : 'rgba(210,190,90,0.22)', area.kind === 'forest' ? '#5fd07a' : '#e8d16b');
+  }
+  if (pendingPolygon && pendingPolygon.length) {
+    drawPoly(pendingPolygon, 'rgba(255,255,255,0.08)', '#ffffff');
+  }
+}
+
+function drawProps(): void {
+  const c = ctx!;
+  c.save();
+  c.font = `${Math.max(10, 12 / cam.zoom)}px sans-serif`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  for (const p of state.props) {
+    const sx = p.x;
+    const sy = p.y;
+    const r = Math.max(9 / cam.zoom, 6);
+    c.beginPath();
+    c.arc(sx, sy, r, 0, Math.PI * 2);
+    c.fillStyle = p.kind === 'house' ? '#d9a15c' : p.kind === 'car' ? '#7bb3d8' : '#e8d8b0';
+    c.fill();
+    c.strokeStyle = 'rgba(0,0,0,0.6)';
+    c.lineWidth = 1 / cam.zoom;
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawRawDem(): void {
+  const raw = document.getElementById('show-raw-dem') as HTMLInputElement | null;
+  if (!raw?.checked || !state.terrainDem) return;
+  const dem = state.terrainDem;
+  const c = ctx!;
+  c.save();
+  c.strokeStyle = 'rgba(255,120,60,0.35)';
+  c.lineWidth = 1 / cam.zoom;
+  c.beginPath();
+  for (let r = 0; r < dem.rows; r++) {
+    c.moveTo(dem.x0, dem.y0 + r * dem.cell);
+    c.lineTo(dem.x0 + (dem.cols - 1) * dem.cell, dem.y0 + r * dem.cell);
+  }
+  for (let col = 0; col < dem.cols; col++) {
+    c.moveTo(dem.x0 + col * dem.cell, dem.y0);
+    c.lineTo(dem.x0 + col * dem.cell, dem.y0 + (dem.rows - 1) * dem.cell);
+  }
+  c.stroke();
+  c.font = `${Math.max(8, 9 / cam.zoom)}px monospace`;
+  c.fillStyle = '#ffd0a0';
+  for (let r = 0; r < dem.rows; r += 2) {
+    for (let col = 0; col < dem.cols; col += 2) {
+      const h = dem.heights[r * dem.cols + col];
+      if (!Number.isFinite(h)) continue;
+      c.fillText(h.toFixed(0), dem.x0 + col * dem.cell + 2 / cam.zoom, dem.y0 + r * dem.cell - 2 / cam.zoom);
+    }
+  }
+  c.restore();
+}
+
 function drawScene(): void {
   const c = ctx!;
   c.clearRect(0, 0, viewW, viewH);
@@ -595,6 +757,9 @@ function drawScene(): void {
 
   drawReliefOverlay();
   drawTerrainPaint();
+  drawRawDem();
+  drawAreas();
+  drawProps();
   if (preview) drawRoad(preview);
   drawSkeleton();
   if (preview) drawGates(preview);
@@ -898,6 +1063,9 @@ function snapshot(): Snapshot {
     calibrated: state.calibrated,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
+    props: state.props.map((p) => ({ ...p })),
+    areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
+    mode: state.mode,
   };
 }
 
@@ -916,6 +1084,9 @@ function applySnapshot(snap: Snapshot): void {
   state.calibrated = snap.calibrated;
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
   state.terrainDem = snap.terrainDem ? { ...snap.terrainDem, heights: [...snap.terrainDem.heights] } : null;
+  state.props = (snap.props ?? []).map((p) => ({ ...p }));
+  state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
+  state.mode = snap.mode ?? state.mode;
   state.selected = null;
   widthInput.value = String(state.halfWidth * 2);
   updateWidthLabel();
@@ -968,6 +1139,10 @@ function setTool(tool: Tool): void {
   byId('tool-calibrate').classList.toggle('active', tool === 'calibrate');
   const th = document.getElementById('tool-height'); if (th) th.classList.toggle('active', tool === 'height');
   const tt = document.getElementById('tool-terrain'); if (tt) tt.classList.toggle('active', tool === 'terrain');
+  for (const id of ['tool-house', 'tool-spectator', 'tool-car', 'tool-forest', 'tool-field']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('active', el.id === `tool-${tool}`);
+  }
   canvas.classList.toggle('calibrating', tool === 'calibrate');
   updateHint();
 }
@@ -1010,6 +1185,19 @@ function bindUi(): void {
   byId('btn-geo').addEventListener('click', () => void showBasemap());
   byId('btn-geo-empty').addEventListener('click', () => void showBasemap());
   btnGeoHide.addEventListener('click', hideBasemap);
+  byId('view-2d').addEventListener('click', () => setView('2d'));
+  byId('view-3d').addEventListener('click', () => setView('3d'));
+  byId('btn-mode-empty').addEventListener('click', () => void setEmptyMode());
+  byId('btn-mode-empty-card').addEventListener('click', () => void setEmptyMode());
+  const rawDem = document.getElementById('show-raw-dem') as HTMLInputElement | null;
+  rawDem?.addEventListener('change', () => {
+    renderer3d?.setGridVisible(rawDem.checked && viewMode === '3d');
+    drawScene();
+  });
+  for (const id of ['house', 'spectator', 'car', 'forest', 'field']) {
+    const el = document.getElementById(`tool-${id}`);
+    if (el) el.addEventListener('click', () => setTool(id as Tool));
+  }
   fileInput.addEventListener('change', () => {
     const file = fileInput.files?.[0];
     fileInput.value = '';
@@ -1099,6 +1287,21 @@ function bindUi(): void {
   updateSurfaceButtons();
 
   canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('dblclick', () => finishPolygon());
+  canvas3d.addEventListener('pointerdown', (event) => {
+    if (event.button === 2) {
+      lookDrag = { mx: event.clientX, my: event.clientY };
+      canvas3d.setPointerCapture(event.pointerId);
+    }
+  });
+  canvas3d.addEventListener('pointermove', (event) => {
+    if (!lookDrag) return;
+    freeCam.yaw += (event.clientX - lookDrag.mx) * 0.005;
+    freeCam.pitch = clamp(freeCam.pitch - (event.clientY - lookDrag.my) * 0.005, -1.4, 1.4);
+    lookDrag = { mx: event.clientX, my: event.clientY };
+  });
+  canvas3d.addEventListener('pointerup', () => { lookDrag = null; });
+  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; });
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
@@ -1109,6 +1312,7 @@ function bindUi(): void {
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', (event) => {
     if (event.code === 'Space') spaceDown = false;
+    flyKeys.delete(event.code);
   });
   window.addEventListener('blur', () => {
     spaceDown = false;
@@ -1203,6 +1407,29 @@ function onPointerDown(event: PointerEvent): void {
       refreshPreview();
       return;
     }
+  }
+
+  if (state.tool === 'house' || state.tool === 'spectator' || state.tool === 'car') {
+    pushUndo();
+    state.props.push({
+      x: pos.x,
+      y: pos.y,
+      kind: state.tool,
+      size: state.tool === 'house' ? 1 : 1,
+      heading: 0,
+    });
+    state.dirty = true;
+    model3dDirty = true;
+    refreshPreview();
+    return;
+  }
+
+  if (state.tool === 'forest' || state.tool === 'field') {
+    if (!pendingPolygon) pendingPolygon = [];
+    pendingPolygon.push({ x: pos.x, y: pos.y });
+    state.dirty = true;
+    refreshPreview();
+    return;
   }
 
   const index = hitPoint(pos.mx, pos.my);
@@ -1308,9 +1535,32 @@ function onWheel(event: WheelEvent): void {
   cam.y += before.y - after.y;
 }
 
+function finishPolygon(): void {
+  if (!pendingPolygon || pendingPolygon.length < 3 || (state.tool !== 'forest' && state.tool !== 'field')) return;
+  pushUndo();
+  state.areas.push({ kind: state.tool, points: pendingPolygon.map((p) => ({ ...p })) });
+  pendingPolygon = null;
+  state.dirty = true;
+  model3dDirty = true;
+  refreshPreview();
+  toast(`Полигон «${state.tool === 'forest' ? 'лес' : 'поле'}» добавлен`);
+}
+
 function onKeyDown(event: KeyboardEvent): void {
   if (modalOpen) return;
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+
+  if (viewMode === '3d') {
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyC', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+      flyKeys.add(event.code);
+      event.preventDefault();
+      return;
+    }
+  }
+  if (event.code === 'Enter' && pendingPolygon) {
+    finishPolygon();
+    return;
+  }
 
   const mod = event.ctrlKey || event.metaKey;
   if (mod && event.code === 'KeyZ') {
@@ -1662,6 +1912,11 @@ async function openSaved(id: string): Promise<void> {
     state.scale = record.scale;
     state.halfWidth = record.halfWidth;
     state.geo = record.geo ? { ...record.geo } : null;
+    state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
+    state.terrainDem = record.terrainDem ?? null;
+    state.props = (record.props ?? []).map((p) => ({ ...p }));
+    state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
+    state.mode = record.mode ?? (record.geo ? 'geo' : record.image ? 'image' : 'empty');
     state.geoFocus = state.points.length ? { x: state.points[0].x, y: state.points[0].y } : { x: 0, y: 0 };
     state.calibrated = state.geo ? true : state.scale > 0;
     state.selected = null;
@@ -1763,6 +2018,9 @@ async function saveTrack(showToast = true): Promise<boolean> {
     geo: state.geo ? { ...state.geo } : null,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
+    props: state.props.map((p) => ({ ...p })),
+    areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
+    mode: state.mode,
     image: state.imageBlob,
   };
   try {
@@ -1808,6 +2066,9 @@ async function exportTrack(): Promise<void> {
     geo: state.geo ? { ...state.geo } : null,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
+    props: state.props.map((p) => ({ ...p })),
+    areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
+    mode: state.mode,
     image: state.imageBlob,
   };
   const file = trackToFile(record, imageDataUrl);
@@ -1838,6 +2099,11 @@ async function importTrackFile(file: File): Promise<void> {
       scale: parsed.scale,
       halfWidth: parsed.halfWidth,
       geo: parsed.geo ? { ...parsed.geo } : null,
+      terrainPaint: parsed.terrainPaint,
+      terrainDem: parsed.terrainDem,
+      props: parsed.props,
+      areas: parsed.areas,
+      mode: parsed.mode,
       image: parsed.image,
     };
     await saveCustomTrack(record);
@@ -1849,6 +2115,11 @@ async function importTrackFile(file: File): Promise<void> {
     state.scale = record.scale;
     state.halfWidth = record.halfWidth;
     state.geo = record.geo ? { ...record.geo } : null;
+    state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
+    state.terrainDem = record.terrainDem ?? null;
+    state.props = (record.props ?? []).map((p) => ({ ...p }));
+    state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
+    state.mode = record.mode ?? (record.geo ? 'geo' : record.image ? 'image' : 'empty');
     state.geoFocus = state.points.length ? { x: state.points[0].x, y: state.points[0].y } : { x: 0, y: 0 };
     state.calibrated = state.geo ? true : state.scale > 0;
     state.selected = null; state.hoverPoint = -1; state.hoverSegment = -1;
@@ -1954,6 +2225,34 @@ function closeModal(ok: boolean): void {
   modalOpen = false;
   modalEl.classList.add('hidden');
   resolve({ ok, value: Number(modalInput.value) });
+}
+
+async function setEmptyMode(): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  pushUndo();
+  state.image = null;
+  state.imageBlob = null;
+  state.imageW = 0;
+  state.imageH = 0;
+  state.geo = null;
+  state.geoFocus = { x: 0, y: 0 };
+  state.scale = 1;
+  state.calibrated = true;
+  state.points = [];
+  state.terrainPaint = [];
+  state.terrainDem = null;
+  state.props = [];
+  state.areas = [];
+  state.mode = 'empty';
+  state.selected = null;
+  clearHistory();
+  updateGeoUi();
+  updateEmptyState();
+  fitView();
+  refreshPreview();
+  setTool('trace');
+  setView('2d');
+  toast('Режим без снимка: масштаб 1 м/пиксель, рельеф процедурный.');
 }
 
 async function confirmDiscard(): Promise<boolean> {

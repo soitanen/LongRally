@@ -341,6 +341,9 @@ async function loadBundledTracks(): Promise<BundledTrack[]> {
         image: parsed.image,
         terrainPaint: parsed.terrainPaint,
         terrainDem: parsed.terrainDem,
+        props: parsed.props,
+        areas: parsed.areas,
+        mode: parsed.mode,
       };
       out.push({ meta: { id: record.id, seed: record.seed, name: record.name, length: record.length, pointCount: record.pointCount, gravelPct: record.gravelPct, updatedAt: 0 }, record });
     } catch (err) {
@@ -379,6 +382,8 @@ async function loadCustomStage(id: string, returnToMenu: boolean): Promise<boole
         halfWidth: record.halfWidth,
         terrainPaint: (record as any).terrainPaint ?? [],
         terrainDem: (record as any).terrainDem ?? undefined,
+        props: (record as any).props ?? [],
+        areas: (record as any).areas ?? [],
       },
       { name: record.name, seed: record.seed, customId: record.id },
     );
@@ -1234,6 +1239,9 @@ async function importTrackFile(file: File): Promise<void> {
       image: parsed.image,
       terrainPaint: parsed.terrainPaint,
       terrainDem: parsed.terrainDem,
+      props: parsed.props,
+      areas: parsed.areas,
+      mode: parsed.mode,
     };
     await saveCustomTrack(record);
     await refreshCustomMetas();

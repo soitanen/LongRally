@@ -49,9 +49,11 @@ export interface Prop {
   x: number;
   y: number;
   s: number;
-  kind: 'rock' | 'bush' | 'pole';
+  kind: 'rock' | 'bush' | 'pole' | 'house' | 'spectator' | 'car';
   size: number;
   seed: number;
+  /** Facing direction in radians, for cars/houses/spectators. */
+  heading?: number;
 }
 
 export interface Terrain {
@@ -923,7 +925,19 @@ export function terrainHeightAt(terrain: Terrain, x: number, y: number): number 
   const b = i01 + (i11-i01)*tx;
   return a + (b-a)*ty;
 }
-function generateTrees(raw: RawTrack, seed: number): Tree[] {
+function pointInPolygon(x: number, y: number, points: Array<{ x: number; y: number }>): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i];
+    const b = points[j];
+    if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+interface TrackArea { kind: 'forest' | 'field'; points: Array<{ x: number; y: number }> }
+
+function generateTrees(raw: RawTrack, seed: number, areas: TrackArea[] = []): Tree[] {
   const rng = makeRng(seed ^ 0x9e3779b9);
   const { samples, bbox } = raw;
   const trees: Tree[] = [];
@@ -963,11 +977,16 @@ function generateTrees(raw: RawTrack, seed: number): Tree[] {
     for (let gx = bbox.x0; gx < bbox.x1; gx += spacing) {
       const x = clamp(gx + randRange(rng, -4.5, 4.5), bbox.x0, bbox.x1);
       const y = clamp(gy + randRange(rng, -4.5, 4.5), bbox.y0, bbox.y1);
-      const density = fbm(x / 210, y / 210, seed + 31, 4);
-      const forest = fbm(x / 640, y / 640, seed + 77, 3);
-      const threshold = 0.5 - (forest - 0.5) * 0.42;
-      if (density < threshold) continue;
+      const inField = areas.some((a) => a.kind === 'field' && pointInPolygon(x, y, a.points));
+      const inForest = areas.some((a) => a.kind === 'forest' && pointInPolygon(x, y, a.points));
+      if (inField) continue;
       if (nearRoad(x, y)) continue;
+      if (!inForest) {
+        const density = fbm(x / 210, y / 210, seed + 31, 4);
+        const forest = fbm(x / 640, y / 640, seed + 77, 3);
+        const threshold = 0.5 - (forest - 0.5) * 0.42;
+        if (density < threshold) continue;
+      }
       trees.push({
         x,
         y,
@@ -1058,12 +1077,24 @@ export interface CustomTrackOptions {
 }
 
 /** Fully playable stage from hand-traced points. Throws when the path is unusable. */
-export function generateCustomTrack(input: CustomPathInput & { terrainPaint?: Array<{x:number;y:number;z:number;r:number}>; terrainDem?: DemGrid }, options: CustomTrackOptions): Track {
+export function generateCustomTrack(
+  input: CustomPathInput & {
+    terrainPaint?: Array<{x:number;y:number;z:number;r:number}>;
+    terrainDem?: DemGrid;
+    props?: Array<{x:number;y:number;kind:Prop['kind'];size:number;heading?:number}>;
+    areas?: TrackArea[];
+  },
+  options: CustomTrackOptions,
+): Track {
   const raw = buildCustomRaw(input);
   if (!raw) throw new Error('custom-track-invalid');
 
   const seed = (options.seed >>> 0) || 1;
-  const trees = generateTrees(raw, seed);
+  const areas = (input.areas ?? []).map((a) => ({
+    kind: a.kind,
+    points: a.points.map((p) => ({ x: p.x * input.scale, y: p.y * input.scale })),
+  }));
+  const trees = generateTrees(raw, seed, areas);
   const treeCell = 64;
   const length = raw.length;
   const startS = Math.max(4, Math.min(10, length * 0.02));
@@ -1088,7 +1119,18 @@ export function generateCustomTrack(input: CustomPathInput & { terrainPaint?: Ar
     notes: extractNotes(raw.samples),
     checkpoints: [length / 3, (length * 2) / 3],
     surfaceRuns: raw.surfaceRuns,
-    props: generateProps(raw, seed),
+    props: [
+      ...generateProps(raw, seed),
+      ...(input.props ?? []).map((p) => ({
+        x: p.x * input.scale,
+        y: p.y * input.scale,
+        s: 0,
+        kind: p.kind,
+        size: p.size,
+        seed: 0.5,
+        heading: p.heading ?? 0,
+      })),
+    ],
     trees,
     treeGrid: buildTreeGrid(trees, treeCell),
     treeCell,

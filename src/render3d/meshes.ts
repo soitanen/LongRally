@@ -109,6 +109,38 @@ export function buildRoadMesh(track: Track): THREE.Mesh {
   return new THREE.Mesh(geo, mat);
 }
 
+/** Line grid following the terrain heights, for the editor's raw-relief view. */
+export function buildTerrainWire(track: Track): THREE.LineSegments {
+  const t = track.terrain;
+  const step = Math.max(1, Math.floor(40 / t.cell));
+  const positions: number[] = [];
+  const at = (c: number, r: number) => {
+    const x = t.x0 + c * t.cell;
+    const y = t.y0 + r * t.cell;
+    const h = t.heights[Math.min(t.rows - 1, r) * t.cols + Math.min(t.cols - 1, c)] ?? 0;
+    return [x, h + 0.06, y] as const;
+  };
+  for (let r = 0; r < t.rows; r += step) {
+    for (let c = 0; c < t.cols - 1; c++) {
+      const a = at(c, r);
+      const b = at(c + 1, r);
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+  }
+  for (let c = 0; c < t.cols; c += step) {
+    for (let r = 0; r < t.rows - 1; r++) {
+      const a = at(c, r);
+      const b = at(c, r + 1);
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x102010, transparent: true, opacity: 0.55 }));
+  lines.visible = false;
+  return lines;
+}
+
 export function buildTrees(track: Track): THREE.Group {
   const group = new THREE.Group();
   const trees = track.trees;
@@ -203,6 +235,102 @@ export function buildProps(track: Track): THREE.Group {
   add(rockGeo, rockMat, rocks, 'rock');
   add(bushGeo, bushMat, bushes, 'bush');
   add(poleGeo, poleMat, poles, 'pole');
+
+  // Hand-placed objects: village houses, spectators, parked cars.
+  const houses = props.filter((p) => p.kind === 'house');
+  if (houses.length) {
+    const body = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(6, 4, 5),
+      new THREE.MeshLambertMaterial({ color: 0xd9c9a8 }),
+      houses.length,
+    );
+    const roof = new THREE.InstancedMesh(
+      new THREE.ConeGeometry(4.7, 2.6, 4),
+      new THREE.MeshLambertMaterial({ color: 0x8a3f32 }),
+      houses.length,
+    );
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < houses.length; i++) {
+      const p = houses[i];
+      const h = terrainHeightAt(track, p.x, p.y);
+      const s = Math.max(0.5, p.size);
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(p.heading ?? 0));
+      pos.set(p.x, h + 2 * s, p.y);
+      scale.set(s, s, s);
+      m.compose(pos, q, scale);
+      body.setMatrixAt(i, m);
+      pos.set(p.x, h + 4 * s + 1.3 * s, p.y);
+      scale.set(s, s, s);
+      m.compose(pos, q, scale);
+      roof.setMatrixAt(i, m);
+    }
+    body.instanceMatrix.needsUpdate = true;
+    roof.instanceMatrix.needsUpdate = true;
+    body.castShadow = true;
+    group.add(body, roof);
+  }
+
+  const spectators = props.filter((p) => p.kind === 'spectator');
+  if (spectators.length) {
+    const mesh = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.22, 0.3, 1.7, 5),
+      new THREE.MeshLambertMaterial({ color: 0xe0b060 }),
+      spectators.length,
+    );
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < spectators.length; i++) {
+      const p = spectators[i];
+      const h = terrainHeightAt(track, p.x, p.y);
+      const s = Math.max(0.5, p.size);
+      pos.set(p.x, h + 0.85 * s, p.y);
+      scale.set(s, s, s);
+      m.compose(pos, q, scale);
+      mesh.setMatrixAt(i, m);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  }
+
+  const cars = props.filter((p) => p.kind === 'car');
+  if (cars.length) {
+    const body = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(4.2, 1.5, 1.6),
+      new THREE.MeshLambertMaterial({ color: 0x6f8ba8 }),
+      cars.length,
+    );
+    const cabin = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(2, 0.7, 1.35),
+      new THREE.MeshLambertMaterial({ color: 0x2f3a44 }),
+      cars.length,
+    );
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < cars.length; i++) {
+      const p = cars[i];
+      const h = terrainHeightAt(track, p.x, p.y);
+      const s = Math.max(0.5, p.size);
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(p.heading ?? 0));
+      pos.set(p.x, h + 0.75 * s, p.y);
+      scale.set(s, s, s);
+      m.compose(pos, q, scale);
+      body.setMatrixAt(i, m);
+      pos.set(p.x, h + 1.5 * s, p.y);
+      m.compose(pos, q, scale);
+      cabin.setMatrixAt(i, m);
+    }
+    body.instanceMatrix.needsUpdate = true;
+    cabin.instanceMatrix.needsUpdate = true;
+    body.castShadow = true;
+    group.add(body, cabin);
+  }
   return group;
 }
 

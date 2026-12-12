@@ -4,7 +4,7 @@ import type { Camera } from '../camera';
 import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
-import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, terrainHeightAt } from './meshes';
+import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildTerrainWire, terrainHeightAt } from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
 
@@ -49,8 +49,11 @@ export class Renderer {
   private gravel = new GravelSystem();
   private emitAcc = 0;
   private lastTime = 0;
+  private grid: THREE.LineSegments | null = null;
+  private resizeToCanvas: boolean;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: { resizeToCanvas?: boolean } = {}) {
+    this.resizeToCanvas = options.resizeToCanvas ?? false;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     this.renderer.shadowMap.enabled = true;
@@ -81,9 +84,36 @@ export class Renderer {
   }
 
   private resize(): void {
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-    this.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const w = this.resizeToCanvas ? this.renderer.domElement.clientWidth : window.innerWidth;
+    const h = this.resizeToCanvas ? this.renderer.domElement.clientHeight : window.innerHeight;
+    if (w < 1 || h < 1) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Editor: resize after the canvas CSS size changes. */
+  resizeNow(): void {
+    this.resize();
+  }
+
+  /** Editor: free-flying camera helpers. */
+  setFreeCamera(pos: { x: number; y: number; z: number }, yaw: number, pitch: number): void {
+    this.camera.position.set(pos.x, pos.y, pos.z);
+    const target = new THREE.Vector3(
+      pos.x + Math.cos(pitch) * Math.cos(yaw),
+      pos.y + Math.sin(pitch),
+      pos.z + Math.cos(pitch) * Math.sin(yaw),
+    );
+    this.camera.lookAt(target);
+  }
+
+  setGridVisible(visible: boolean): void {
+    if (this.grid) this.grid.visible = visible;
+  }
+
+  renderFree(): void {
+    this.renderer.render(this.scene, this.camera);
   }
 
   setTrack(track: Track): void {
@@ -100,6 +130,8 @@ export class Renderer {
     this.world.add(buildRoadMesh(track));
     this.world.add(buildTrees(track));
     this.world.add(buildProps(track));
+    this.grid = buildTerrainWire(track);
+    this.world.add(this.grid);
     this.scene.add(this.world);
     this.gravel.reset();
     this.traffic.clear();
