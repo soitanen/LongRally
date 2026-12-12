@@ -8,6 +8,10 @@ export interface GhostFrame {
   pitch?: number;
   roll?: number;
   steer?: number;
+  /** Engine/speed/gear snapshot for the post-stage replay audio and HUD. */
+  rpm?: number;
+  spd?: number;
+  gear?: number;
 }
 
 export interface BestRecord {

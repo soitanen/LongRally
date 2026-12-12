@@ -125,9 +125,15 @@ export class GameAudio {
     /** Real engine RPM (e.g. 850..6000) or normalized 0..1. */
     rpm: number;
     paused: boolean;
+    /** Replay spatialisation: distance attenuation and Doppler pitch shift. */
+    spatial?: { distance: number; doppler: number };
   }): void {
     if (!this.ready || !this.ctx) return;
     const { speed, throttle, roughness, slip, paused } = params;
+    const attenuation = params.spatial
+      ? clamp(1 / (1 + params.spatial.distance / 12), 0.06, 1)
+      : 1;
+    const doppler = params.spatial ? clamp(params.spatial.doppler, 0.85, 1.15) : 1;
     // Accept both real rpm and legacy normalized rpm.
     const realRpm = params.rpm > 10 ? params.rpm : 800 + params.rpm * 5200;
     const rpmNorm = clamp((realRpm - 800) / 5200, 0, 1);
@@ -136,23 +142,27 @@ export class GameAudio {
 
     // 4-cylinder-ish base frequency derived from RPM.
     // 6000 rpm / 60 * 2 (4-cyl fires twice per rev) = 200 Hz fundamental; use lower for cabin rumble.
-    const freq = 28 + realRpm * 0.018 + throttle * 6;
+    const freq = (28 + realRpm * 0.018 + throttle * 6) * doppler;
     this.oscA?.frequency.setTargetAtTime(freq, t, 0.06);
     this.oscB?.frequency.setTargetAtTime(freq * 2.01, t, 0.06);
     this.sub?.frequency.setTargetAtTime(freq * 0.5, t, 0.08);
     this.engineFilter?.frequency.setTargetAtTime(
-      260 + rpmNorm * 900 + throttle * 700 + roughness * 80,
+      (260 + rpmNorm * 900 + throttle * 700 + roughness * 80) * doppler,
       t,
       0.08,
     );
     this.engineGain?.gain.setTargetAtTime(
-      paused ? 0.004 : 0.012 + throttle * 0.045 + rpmNorm * 0.018 + (throttle < 0.05 ? rpmNorm * 0.008 : 0),
+      (paused ? 0.004 : 0.012 + throttle * 0.045 + rpmNorm * 0.018 + (throttle < 0.05 ? rpmNorm * 0.008 : 0)) * attenuation,
       t,
       0.07,
     );
 
     const tyreNoise = clamp(speedNorm * 0.85 + slip * 0.9, 0, 1) * roughness;
-    this.noiseGain?.gain.setTargetAtTime(paused ? 0 : 0.004 + tyreNoise * 0.055 + speedNorm * 0.008, t, 0.08);
+    this.noiseGain?.gain.setTargetAtTime(
+      (paused ? 0 : 0.004 + tyreNoise * 0.055 + speedNorm * 0.008) * attenuation,
+      t,
+      0.08,
+    );
     this.noiseFilter?.frequency.setTargetAtTime(
       450 + speedNorm * 1000 + roughness * 700,
       t,

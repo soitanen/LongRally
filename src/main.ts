@@ -132,6 +132,9 @@ interface ReplayPose {
   pitch: number;
   roll: number;
   steer: number;
+  rpm: number;
+  spd: number;
+  gear: number;
 }
 
 interface ReplayState {
@@ -142,6 +145,10 @@ interface ReplayState {
   camT: number;
   nextAt: number;
   look: { x: number; y: number; z: number };
+  prevPose: ReplayPose;
+  /** Camera-to-car distance and Doppler factor for replay audio. */
+  distance: number;
+  doppler: number;
 }
 
 let replay: ReplayState | null = null;
@@ -156,7 +163,11 @@ function stopReplay(): void {
 function replayPoseAt(t: number, trackRef: Track): ReplayPose {
   const frames = recording;
   if (!frames.length) {
-    return { x: car.x, y: car.y, z: car.z, heading: car.heading, pitch: car.pitch, roll: car.roll, steer: car.steer };
+    return {
+      x: car.x, y: car.y, z: car.z, heading: car.heading,
+      pitch: car.pitch, roll: car.roll, steer: car.steer,
+      rpm: car.rpm, spd: speedOf(car), gear: car.gear,
+    };
   }
   let i = 0;
   while (i < frames.length - 2 && frames[i + 1].t < t) i++;
@@ -179,6 +190,9 @@ function replayPoseAt(t: number, trackRef: Track): ReplayPose {
     pitch: (a.pitch ?? 0) + ((b.pitch ?? a.pitch ?? 0) - (a.pitch ?? 0)) * k,
     roll: (a.roll ?? 0) + ((b.roll ?? a.roll ?? 0) - (a.roll ?? 0)) * k,
     steer: (a.steer ?? 0) + ((b.steer ?? a.steer ?? 0) - (a.steer ?? 0)) * k,
+    rpm: (a.rpm ?? car.rpm) + ((b.rpm ?? a.rpm ?? car.rpm) - (a.rpm ?? car.rpm)) * k,
+    spd: (a.spd ?? 0) + ((b.spd ?? a.spd ?? 0) - (a.spd ?? 0)) * k,
+    gear: (b.gear ?? a.gear ?? car.gear) as number,
   };
 }
 
@@ -214,6 +228,17 @@ function updateReplay(dt: number, trackRef: Track): void {
     y: replay.camFrom.y + (replay.camTo.y - replay.camFrom.y) * k,
     z: replay.camFrom.z + (replay.camTo.z - replay.camFrom.z) * k,
   };
+  const dx = pos.x - replay.pose.x;
+  const dy = pos.y - replay.pose.y;
+  const dist = Math.max(1, Math.hypot(dx, dy));
+  const vx = (replay.pose.x - replay.prevPose.x) / Math.max(0.001, dt);
+  const vy = (replay.pose.y - replay.prevPose.y) / Math.max(0.001, dt);
+  // Positive when the car moves toward the camera: higher pitch (Doppler).
+  const toward = (vx * dx + vy * dy) / dist;
+  replay.distance = dist;
+  replay.doppler = clamp(1 + toward / 343, 0.85, 1.15);
+  replay.prevPose = { ...replay.pose };
+
   const damp = 1 - Math.exp(-4 * dt);
   replay.look.x += (replay.pose.x - replay.look.x) * damp;
   replay.look.y += (replay.pose.z + 1.1 - replay.look.y) * damp;
@@ -813,7 +838,7 @@ function crossStartLine(): void {
   elapsed = 0;
   splits = [];
   nextCp = 0;
-  recording = [{ t: 0, x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3) }];
+  recording = [{ t: 0, x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3), rpm: round(car.rpm, 1), spd: round(speedOf(car), 2), gear: car.gear }];
   recordTimer = 0.12;
   ghostIndex = 0;
   hud.clearSplitInfo();
@@ -821,7 +846,7 @@ function crossStartLine(): void {
 
 function finishRun(): void {
   if (!track) return;
-  recording.push({ t: round(elapsed, 2), x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3) });
+  recording.push({ t: round(elapsed, 2), x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3), rpm: round(car.rpm, 1), spd: round(speedOf(car), 2), gear: car.gear });
   const previousBest = best;
   const newBest = !best || elapsed < best.time;
   const record: BestRecord = {
@@ -861,6 +886,9 @@ function finishRun(): void {
     camT: 1,
     nextAt: 3 + Math.random() * 2,
     look: { x: firstPose.x, y: firstPose.z + 1.1, z: firstPose.y },
+    prevPose: firstPose,
+    distance: 20,
+    doppler: 1,
   };
   hud.overlay.classList.add('replay');
   hud.hud.classList.add('replay');
@@ -987,8 +1015,37 @@ function update(dt: number): void {
   }
 
   if (phase === 'finished') {
-    if (track && replay) updateReplay(dt, track);
-    audio.update(audioParams(true));
+    if (track && replay) {
+      updateReplay(dt, track);
+      const grip = surfaceParams(surface.surface);
+      audio.update({
+        speed: replay.pose.spd,
+        throttle: 0.35,
+        brake: 0,
+        roughness: grip.roughness,
+        slip: 0,
+        rpm: replay.pose.rpm,
+        paused: false,
+        spatial: { distance: replay.distance, doppler: replay.doppler },
+      });
+      const heading = replay.pose.heading;
+      hud.update({
+        ...hudInfo(replay.pose.gear),
+        time: replay.t,
+        car: {
+          ...car,
+          x: replay.pose.x, y: replay.pose.y, z: replay.pose.z,
+          vx: Math.cos(heading) * replay.pose.spd,
+          vy: Math.sin(heading) * replay.pose.spd,
+          heading,
+          rpm: replay.pose.rpm,
+          gear: replay.pose.gear,
+          gLong: 0, gLat: 0,
+        },
+      });
+    } else {
+      audio.update(audioParams(true));
+    }
     return;
   }
 }
@@ -1039,7 +1096,7 @@ function recordGhost(dt: number): void {
     t: round(elapsed, 2),
     x: round(car.x, 2),
     y: round(car.y, 2),
-    h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3),
+    h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3), rpm: round(car.rpm, 1), spd: round(speedOf(car), 2), gear: car.gear,
   });
 }
 
@@ -1425,6 +1482,9 @@ Object.assign(window, {
         assists: { ...assistToggles, ...assistParams },
         cameraMode: camera.mode,
         cameraReplay: camera.replay ? { ...camera.replay } : null,
+        replay: replay
+          ? { t: replay.t, rpm: replay.pose.rpm, spd: replay.pose.spd, gear: replay.pose.gear, distance: replay.distance, doppler: replay.doppler }
+          : null,
       };
     },
     teleport(s: number) {
@@ -1463,4 +1523,5 @@ Object.assign(window, {
     },
   },
 });
+
 
