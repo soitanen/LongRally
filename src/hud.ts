@@ -4,8 +4,20 @@ import { formatDelta, formatTime, type BestRecord } from './storage';
 import { sampleAtS, type PaceNote, type Track } from './track';
 import type { CustomTrackMeta } from './custom';
 
+/** Raw player input and the value actually sent to the vehicle model. */
+export interface ControlVisual {
+  steer: number;
+  throttle: number;
+  brake: number;
+  clutch?: number;
+}
+
 export interface HudUpdate {
   car: CarState;
+  /** Keyboard/joystick input before assists and pedal ramps. */
+  rawControls?: ControlVisual;
+  /** Steering/pedals after assists — marked blue on the bars. */
+  effectiveControls?: ControlVisual;
   s: number;
   time: number;
   surfaceLabel: string;
@@ -134,6 +146,16 @@ export class Hud {
       cameraName: byId('camera-name'),
       cameraFov: byId('camera-fov'),
       cameraFovVal: byId('camera-fov-val'),
+      inputSource: byId('input-source'),
+      steerRotor: byId('wheel-rotor'),
+      steerRaw: byId('steer-raw-mark'),
+      steerEff: byId('steer-eff-mark'),
+      clutchFill: byId('pedal-clutch-fill'),
+      clutchEff: byId('pedal-clutch-eff'),
+      brakeFill: byId('pedal-brake-fill'),
+      brakeEff: byId('pedal-brake-eff'),
+      throttleFill: byId('pedal-throttle-fill'),
+      throttleEff: byId('pedal-throttle-eff'),
     };
 
     const minimap = byId('minimap') as HTMLCanvasElement;
@@ -280,7 +302,31 @@ export class Hud {
     window.clearTimeout(this.deltaTimer);
   }
 
+  /** Steering wheel angle and pedal bars: orange = input, blue = physics. */
+  private updateControlsVisual(raw?: ControlVisual, effective?: ControlVisual): void {
+    const r = raw ?? { steer: 0, throttle: 0, brake: 0, clutch: 0 };
+    const e = effective ?? r;
+    const rawAngle = (clamp(r.steer, -1, 1) * 135).toFixed(1);
+    const effAngle = (clamp(e.steer, -1, 1) * 135).toFixed(1);
+    this.els.steerRotor.setAttribute('transform', `rotate(${rawAngle} 50 50)`);
+    this.els.steerRaw.setAttribute('transform', `rotate(${rawAngle} 50 50)`);
+    const corrected = Math.abs(e.steer - r.steer) > 0.015;
+    this.els.steerEff.style.display = corrected ? '' : 'none';
+    if (corrected) this.els.steerEff.setAttribute('transform', `rotate(${effAngle} 50 50)`);
+
+    const pedal = (fill: HTMLElement, mark: HTMLElement, rawValue: number, effValue: number) => {
+      const pct = (v: number) => `${(clamp(Math.abs(v), 0, 1) * 100).toFixed(1)}%`;
+      fill.style.width = pct(rawValue);
+      mark.style.left = pct(effValue);
+    };
+    pedal(this.els.clutchFill, this.els.clutchEff, r.clutch ?? 0, e.clutch ?? 0);
+    pedal(this.els.brakeFill, this.els.brakeEff, r.brake, e.brake);
+    pedal(this.els.throttleFill, this.els.throttleEff, r.throttle, e.throttle);
+    this.els.inputSource.textContent = 'ИГРОК';
+  }
+
   update(info: HudUpdate): void {
+    this.updateControlsVisual(info.rawControls, info.effectiveControls);
     this.els.stageTime.textContent = formatTime(info.time);
     this.els.speed.textContent = String(Math.round(Math.hypot(info.car.vx, info.car.vy) * 3.6));
     const gearLabel = info.car.gear < 0 ? 'R' : info.car.gear === 0 ? 'N' : String(info.car.gear);

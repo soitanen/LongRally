@@ -90,6 +90,54 @@
         </label>
       </div>
 
+      <div class="assist-panel input-panel" id="input-panel">
+        <div class="assist-head">
+          <span>Управление <b id="input-source">ИГРОК</b></span>
+          <small>руль ±135°</small>
+        </div>
+        <div class="input-body">
+          <svg class="steer-widget" viewBox="0 0 100 100" aria-label="Руль и педали">
+            <circle class="wheel-rim" cx="50" cy="50" r="41" />
+            <g id="wheel-rotor">
+              <circle class="wheel-inner" cx="50" cy="50" r="30" />
+              <path class="wheel-spokes" d="M50 50 L50 20 M50 50 L24 65 M50 50 L76 65" />
+              <circle class="wheel-hub" cx="50" cy="50" r="8" />
+              <path class="wheel-mark" d="M50 43 L50 57" />
+            </g>
+            <path id="steer-raw-mark" class="steer-mark raw" d="M50 3 L50 13" />
+            <path id="steer-eff-mark" class="steer-mark eff" d="M50 14 L50 23" />
+          </svg>
+          <div class="pedals">
+            <div class="pedal-row clutch">
+              <span class="pedal-name">СЦЕПЛЕНИЕ</span>
+              <div class="pedal-track">
+                <div class="pedal-fill" id="pedal-clutch-fill"></div>
+                <div class="pedal-effective" id="pedal-clutch-eff"></div>
+              </div>
+            </div>
+            <div class="pedal-row brake">
+              <span class="pedal-name">ТОРМОЗ</span>
+              <div class="pedal-track">
+                <div class="pedal-fill" id="pedal-brake-fill"></div>
+                <div class="pedal-effective" id="pedal-brake-eff"></div>
+              </div>
+            </div>
+            <div class="pedal-row throttle">
+              <span class="pedal-name">ГАЗ</span>
+              <div class="pedal-track">
+                <div class="pedal-fill" id="pedal-throttle-fill"></div>
+                <div class="pedal-effective" id="pedal-throttle-eff"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="input-legend">
+          <span><i class="legend-orange"></i> ввод</span>
+          <span><i class="legend-green"></i> ассистент</span>
+          <span><i class="legend-blue"></i> в физику</span>
+        </div>
+      </div>
+
       <div class="hud-map">
         <canvas id="minimap" width="600" height="400"></canvas>
         <div class="map-label"><span id="cp-label">КП 0/2</span></div>

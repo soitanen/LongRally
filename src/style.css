@@ -90,6 +90,159 @@ body {
   font-size: 9px;
 }
 
+/* Steering wheel + pedal input visualiser under the camera panel. */
+.input-panel {
+  top: 392px;
+  pointer-events: none;
+  padding-bottom: 7px;
+}
+
+.input-head #input-source {
+  color: var(--accent-2);
+}
+
+.input-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.steer-widget {
+  width: 64px;
+  height: 64px;
+  flex: none;
+  overflow: visible;
+}
+
+.wheel-rim {
+  fill: none;
+  stroke: #272e2b;
+  stroke-width: 7;
+}
+
+.wheel-inner {
+  fill: rgba(12, 18, 12, 0.75);
+  stroke: #3e4942;
+  stroke-width: 2;
+}
+
+.wheel-spokes {
+  fill: none;
+  stroke: #9aa89f;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+}
+
+.wheel-hub {
+  fill: #202722;
+  stroke: #ff8a33;
+  stroke-width: 2;
+}
+
+.wheel-mark {
+  fill: none;
+  stroke: #ff8a33;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.steer-mark {
+  fill: none;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.steer-mark.raw {
+  stroke: #ff8a33;
+}
+
+.steer-mark.eff {
+  stroke: #54d97b;
+  display: none;
+}
+
+.pedals {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pedal-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 8px;
+  letter-spacing: 0.06em;
+}
+
+.pedal-name {
+  width: 66px;
+  flex: none;
+  color: var(--muted);
+}
+
+.pedal-track {
+  position: relative;
+  flex: 1;
+  height: 9px;
+  min-width: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.35);
+  overflow: visible;
+}
+
+.pedal-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  transition: width 0.06s linear;
+}
+
+.pedal-row.clutch .pedal-fill { background: #939993; }
+.pedal-row.brake .pedal-fill { background: #e35a4a; }
+.pedal-row.throttle .pedal-fill { background: #55d47a; }
+
+.pedal-effective {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: #4aa8ff;
+  box-shadow: 0 0 6px rgba(74, 168, 255, 0.9);
+}
+
+.input-legend {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 8px;
+  color: var(--muted);
+}
+
+.input-legend span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.input-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.legend-orange { background: #ff8a33; }
+.legend-green { background: #54d97b; }
+.legend-blue { background: #4aa8ff; }
+
 .assist-head {
   display: flex;
   align-items: center;
@@ -1296,6 +1449,18 @@ kbd {
   }
   .camera-panel {
     top: 360px;
+  }
+  .input-panel {
+    top: 450px;
+    width: 232px;
+  }
+  .steer-widget {
+    width: 58px;
+    height: 58px;
+  }
+  .pedal-name {
+    width: 55px;
+    font-size: 7px;
   }
   .hud-tacho {
     right: 14px;

@@ -12,6 +12,7 @@ import {
   assistToggles,
   createCar,
   debugVehicle,
+  effectiveControls,
   gearAndRpm,
   getActiveCarId,
   getActiveCarSpec,
@@ -989,6 +990,8 @@ function update(dt: number): void {
           gear: replay.pose.gear,
           gLong: 0, gLat: 0,
         },
+        rawControls: { steer: replay.pose.steer, throttle: 0, brake: 0, clutch: 0 },
+        effectiveControls: { steer: replay.pose.steer, throttle: 0, brake: 0 },
       });
     } else {
       audio.update(audioParams(true));
@@ -1095,6 +1098,8 @@ function hudInfo(gear: number) {
       viewHeading: camera.viewHeading,
       redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
       altitude: 0,
+      rawControls: controls,
+      effectiveControls: effectiveControls(car),
     };
   }
   const params = surfaceParams(surface.surface);
@@ -1115,6 +1120,8 @@ function hudInfo(gear: number) {
     cameraZoom: camera.zoom,
     viewHeading: camera.viewHeading,
     redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
+    rawControls: controls,
+    effectiveControls: effectiveControls(car),
   };
 }
 

@@ -116,6 +116,8 @@ export class Vehicle {
   private currPose: VehicleSnapshot | null = null;
   /** Last assist output, exposed for diagnostics/tests. */
   lastAssist: ReturnType<AssistState['update']> | null = null;
+  /** Control values actually fed to the wheels after ramps and assists. */
+  lastEffectiveInput = { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
   /** Last yaw torque from contact forces, N*m. */
   lastYawTorque = 0;
 
@@ -350,6 +352,10 @@ export class Vehicle {
       s.assists,
     );
     this.lastAssist = assistOut;
+    this.lastEffectiveInput.steer = assistOut.steer;
+    this.lastEffectiveInput.throttle = throttle;
+    this.lastEffectiveInput.brake = brake;
+    this.lastEffectiveInput.handbrake = handbrake;
     snap.steer = lerp(snap.steer, assistOut.steer, 1 - Math.exp(-16 * dt));
 
     // Ackermann first, then the per-wheel window around each mount's line of

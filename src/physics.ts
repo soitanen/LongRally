@@ -389,6 +389,21 @@ export function debugVehicle(car: CarState): Vehicle | undefined {
   return vehicles.get(car);
 }
 
+/** Control values after pedal ramps and assists — what the physics actually got. */
+export function effectiveControls(car: CarState): {
+  steer: number;
+  throttle: number;
+  brake: number;
+  handbrake: number;
+} {
+  return debugVehicle(car)?.lastEffectiveInput ?? {
+    steer: car.steer,
+    throttle: 0,
+    brake: 0,
+    handbrake: 0,
+  };
+}
+
 export function speedOf(car: CarState): number {
   return Math.hypot(car.vx, car.vy);
 }
