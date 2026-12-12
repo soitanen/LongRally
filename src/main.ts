@@ -85,6 +85,10 @@ let best: BestRecord | null = null;
 
 const car = createCar(0, 0, 0);
 const camera = createCamera(0, 0, 10);
+hud.setCameraMode(camera.mode, camera.fovs[camera.mode]);
+hud.hud.addEventListener('camerafov', (event) => {
+  camera.fovs[camera.mode] = Number((event as CustomEvent<number>).detail);
+});
 setViewportHeight(camera, window.innerHeight);
 window.addEventListener('resize', () => setViewportHeight(camera, window.innerHeight));
 
@@ -1016,7 +1020,11 @@ function handleKeys(): void {
   if (phase === 'running') {
     if (input.wasPressed('Escape')) pause();
     else if (input.wasPressed('KeyR')) startCountdown();
-    else if (input.wasPressed('KeyC')) recoverToTrack(false);
+    else if (input.wasPressed('KeyV')) recoverToTrack(false);
+    else if (input.wasPressed('KeyC')) {
+      camera.mode = (camera.mode + 1) % 4;
+      hud.setCameraMode(camera.mode, camera.fovs[camera.mode]);
+    }
     else if (input.wasPressed('Tab')) { pause(); showMenuNow(); }
     return;
   }

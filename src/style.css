@@ -81,6 +81,15 @@ body {
   z-index: 3;
 }
 
+.camera-panel {
+  top: 310px;
+}
+
+.camera-panel small {
+  color: var(--muted);
+  font-size: 9px;
+}
+
 .assist-head {
   display: flex;
   align-items: center;
@@ -1245,6 +1254,9 @@ kbd {
   .assist-name,
   .assist-param span {
     width: 44px;
+  }
+  .camera-panel {
+    top: 360px;
   }
   .hud-tacho {
     right: 14px;

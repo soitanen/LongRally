@@ -131,6 +131,9 @@ export class Hud {
       assistOutBrakes: byId('assist-out-brakes'),
       assistOutReach: byId('assist-out-reach'),
       assistOutSlip: byId('assist-out-slip'),
+      cameraName: byId('camera-name'),
+      cameraFov: byId('camera-fov'),
+      cameraFovVal: byId('camera-fov-val'),
     };
 
     const minimap = byId('minimap') as HTMLCanvasElement;
@@ -194,6 +197,14 @@ export class Hud {
 
   private assistEnabled = false;
 
+  /** Keep the camera FOV widget in sync with the active preset. */
+  setCameraMode(mode: number, fov: number): void {
+    const names = ['Погоня', 'Дальняя', 'Капот', 'Дашборд'];
+    this.els.cameraName.textContent = names[mode] ?? `Камера ${mode + 1}`;
+    (this.els.cameraFov as HTMLInputElement).value = String(Math.round(fov));
+    this.els.cameraFovVal.textContent = `${Math.round(fov)}°`;
+  }
+
   private emitAssistConfig(): void {
     (this.els.assistOutSteering as HTMLOutputElement).textContent = Number((this.els.assistValSteering as HTMLInputElement).value).toFixed(2);
     (this.els.assistOutTraction as HTMLOutputElement).textContent = Number((this.els.assistValTraction as HTMLInputElement).value).toFixed(2);
@@ -208,6 +219,11 @@ export class Hud {
   }
 
   private bindAssists(): void {
+    this.els.cameraFov.addEventListener('input', () => {
+      const fov = Number((this.els.cameraFov as HTMLInputElement).value);
+      this.els.cameraFovVal.textContent = `${fov}°`;
+      this.hud.dispatchEvent(new CustomEvent('camerafov', { detail: fov }));
+    });
     const toggles = [
       this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
     ];

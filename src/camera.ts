@@ -14,6 +14,10 @@ export interface Camera {
   shakeTime: number;
   /** Direction the camera looks along (world radians, 0 = +x). */
   viewHeading: number;
+  /** Active camera preset: 0 chase, 1 far/high, 2 hood, 3 dashcam. */
+  mode: number;
+  /** Individual field of view (degrees) for each preset. */
+  fovs: number[];
   /** Chase-cam parameters (metres / radians). */
   distance: number;
   height: number;
@@ -30,6 +34,8 @@ export function createCamera(x: number, y: number, baseZoom: number): Camera {
     shake: 0,
     shakeTime: 0,
     viewHeading: 0,
+    mode: 0,
+    fovs: [60, 60, 75, 85],
     distance: 16,
     height: 8.5,
     pitch: 0.52,

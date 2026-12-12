@@ -78,6 +78,18 @@
         </label>
       </div>
 
+      <div class="assist-panel camera-panel" id="camera-panel">
+        <div class="assist-head">
+          <span>Камера <b id="camera-name">Погоня</b></span>
+          <small>C — сменить</small>
+        </div>
+        <label class="assist-param">
+          <span>Обзор</span>
+          <input type="range" id="camera-fov" min="40" max="110" step="1" value="60" />
+          <output id="camera-fov-val">60°</output>
+        </label>
+      </div>
+
       <div class="hud-map">
         <canvas id="minimap" width="600" height="400"></canvas>
         <div class="map-label"><span id="cp-label">КП 0/2</span></div>
@@ -129,7 +141,7 @@
 
       <div class="hud-help">
         <kbd>W</kbd><kbd>S</kbd> газ / тормоз · <kbd>A</kbd><kbd>D</kbd> руль ·
-        <kbd>Space</kbd> ручник · <kbd>C</kbd> на трассу · <kbd>R</kbd> рестарт ·
+        <kbd>Space</kbd> ручник · <kbd>C</kbd> камера · <kbd>V</kbd> на трассу · <kbd>R</kbd> рестарт ·
         <kbd>Esc</kbd> пауза · <kbd>M</kbd> звук
       </div>
 

@@ -4,6 +4,7 @@ import type { Camera } from '../camera';
 import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
+import { clamp } from '../math';
 import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildTerrainWire, terrainHeightAt } from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
@@ -352,12 +353,34 @@ export class Renderer {
 
   private updateCamera(scene: RenderScene): void {
     const cam = scene.camera;
+    const mode = clamp(cam.mode | 0, 0, 3);
+    const fov = clamp(cam.fovs?.[mode] ?? 60, 35, 110);
+    if (this.camera.fov !== fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
     const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, Math.sin(cam.viewHeading));
     const up = new THREE.Vector3(0, 1, 0);
     const focus = new THREE.Vector3(cam.x, cam.z, cam.y);
-    const pos = focus.clone().addScaledVector(forward, -cam.distance).addScaledVector(up, cam.height);
+
+    if (mode >= 2) {
+      // Hood / dashcam: sit on the car and look forward.
+      const along = mode === 2 ? 1.3 : 0.25;
+      const height = mode === 2 ? 1.15 : 0.78;
+      this.camera.position.copy(focus).addScaledVector(forward, along).addScaledVector(up, height);
+      const target = focus.clone().addScaledVector(forward, 30).addScaledVector(up, height + (mode === 2 ? 0.5 : 0.15));
+      this.camera.lookAt(target);
+      return;
+    }
+
+    const scale = mode === 1 ? 1.8 : 1;
+    const pos = focus.clone()
+      .addScaledVector(forward, -cam.distance * scale)
+      .addScaledVector(up, cam.height * (mode === 1 ? 2 : 1));
     this.camera.position.copy(pos);
-    const target = focus.clone().addScaledVector(forward, cam.lookAhead).addScaledVector(up, 0.8);
+    const target = focus.clone()
+      .addScaledVector(forward, cam.lookAhead * scale)
+      .addScaledVector(up, 0.8);
     this.camera.lookAt(target);
   }
 
