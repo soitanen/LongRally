@@ -6,6 +6,7 @@ import {
   extractNotes,
   generateCustomTrack,
   sanitizeDemGrid,
+  terrainHeightAt,
   type CustomTrackPoint,
   type RawTrack,
   type SurfaceKind,
@@ -251,13 +252,19 @@ function setView(mode: '2d' | '3d'): void {
   byId('view-2d').classList.toggle('active', mode === '2d');
   byId('view-3d').classList.toggle('active', mode === '3d');
   if (mode === '3d') {
-    model3dDirty = true;
+    if (model3dDirty && preview) rebuildEditorModel();
     if (!lookDrag) {
       const first = state.points[0];
       if (first) {
-        freeCam.x = first.x * state.scale;
-        freeCam.z = first.y * state.scale;
-        freeCam.y = 20;
+        const scale = Math.max(0.001, state.scale);
+        freeCam.x = first.x * scale;
+        freeCam.z = first.y * scale;
+        // Put the camera above the actual terrain, not at absolute y=0:
+        // DEM stages can sit at 150+ metres elevation.
+        const elevation = editorTrack
+          ? terrainHeightAt(editorTrack, freeCam.x, freeCam.z)
+          : Number.isFinite(first.z) ? Number(first.z) : 0;
+        freeCam.y = elevation + 30;
         freeCam.yaw = 0;
         freeCam.pitch = -0.35;
       }
