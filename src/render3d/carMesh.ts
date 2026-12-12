@@ -9,8 +9,8 @@ export interface CarMesh {
 
 const materialCache = new Map<string, THREE.Material>();
 
-function mat(color: string, ghost = false): THREE.Material {
-  const key = `${color}|${ghost}`;
+function mat(color: string, ghost = false, offset = 0): THREE.Material {
+  const key = `${color}|${ghost}|${offset}`;
   const cached = materialCache.get(key);
   if (cached) return cached;
   const m = new THREE.MeshLambertMaterial({
@@ -18,6 +18,9 @@ function mat(color: string, ghost = false): THREE.Material {
     transparent: ghost,
     opacity: ghost ? 0.4 : 1,
     side: THREE.DoubleSide,
+    polygonOffset: offset !== 0,
+    polygonOffsetFactor: offset,
+    polygonOffsetUnits: offset,
   });
   materialCache.set(key, m);
   return m;
@@ -97,25 +100,32 @@ export function buildCarMesh(model: CarModel | undefined, ghost = false, colorOv
   const colorOf = (key?: string, fallback = '#d85a3a') =>
     key === 'body' && colorOverride ? colorOverride : resolveModelColor(model, key, colorOverride ?? fallback);
 
+  // Small overlapping details (bumpers, lamps, spoilers) sit almost coplanar
+  // with the body box; bias their depth so they don't z-fight.
+  const detailOffset = (part: ModelPart) => {
+    const name = (part.name ?? '').toLowerCase();
+    return /bumper|light|lamp|spoiler|plate|mirror|trim|grill|grille/.test(name) ? -2 : 0;
+  };
   const addPart = (part: ModelPart) => {
     const color = colorOf((part as any).color);
+    const offset = detailOffset(part);
     if (part.type === 'box') {
-      const mesh = new THREE.Mesh(boxGeometry(part), mat(color, ghost));
+      const mesh = new THREE.Mesh(boxGeometry(part), mat(color, ghost, offset));
       // box.center.z is the bottom face, matching the model spec.
       mesh.position.set(part.center.x, part.center.z + part.size.z / 2, part.center.y);
       group.add(mesh);
     } else if (part.type === 'wedge') {
-      const mesh = new THREE.Mesh(wedgeGeometry(part), mat(color, ghost));
+      const mesh = new THREE.Mesh(wedgeGeometry(part), mat(color, ghost, offset));
       mesh.position.set(part.center.x, part.center.z, part.center.y);
       group.add(mesh);
     } else if (part.type === 'cylinder') {
       const { geo, rotation } = cylinderGeometry(part);
-      const mesh = new THREE.Mesh(geo, mat(color, ghost));
+      const mesh = new THREE.Mesh(geo, mat(color, ghost, offset));
       mesh.rotation.copy(rotation);
       mesh.position.set(part.center.x, part.center.z, part.center.y);
       group.add(mesh);
     } else if (part.type === 'quad' || part.type === 'tri') {
-      const mesh = new THREE.Mesh(polyGeometry(part.points as Vec3[]), mat(color, ghost));
+      const mesh = new THREE.Mesh(polyGeometry(part.points as Vec3[]), mat(color, ghost, offset));
       group.add(mesh);
     }
   };
@@ -165,3 +175,4 @@ export function animateWheels(wheels: CarMesh['wheels'], steer: number, speed: n
     if (child) child.rotation.z -= (speed * dt) / Math.max(0.05, w.radius);
   }
 }
+

@@ -823,8 +823,11 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       // Slight ditch near road edge.
       const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
       let z = rz * (1 - far * 0.85) + base * (far * 0.85) + shoulder;
-      // Flatten very close to road surface.
-      if (d < roadW[idx] + 1.2) z = rz - 0.03;
+      // Flatten a corridor wider than the road itself. Terrain triangles are
+      // up to `cell` metres across, so a vertex just outside the road can still
+      // poke through the road strip. Keep the whole corridor below the road.
+      const flattenRadius = roadW[idx] + Math.max(6, cell * 1.2);
+      if (d < flattenRadius) z = rz - 0.25;
 
       // Apply editor paint points (world metres).
       if (paint.length) {
