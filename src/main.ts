@@ -47,7 +47,6 @@ import {
 } from './track';
 import {
   deleteCustomTrack,
-  listCustomTracks,
   loadCustomTrack,
   parseTrackFile,
   saveCustomTrack,
@@ -265,12 +264,10 @@ async function boot(): Promise<void> {
 }
 
 async function refreshCustomMetas(): Promise<void> {
-  try {
-    customMetas = await listCustomTracks();
-  } catch (error) {
-    console.warn('[LongRally] custom track list unavailable', error);
-    customMetas = [];
-  }
+  // The game menu lists tracks from tracks/manifest.json only. Tracks saved by
+  // the editor stay in IndexedDB and are reachable via ?track=<id> after
+  // "Играть", but are not mixed into the folder list here.
+  customMetas = [];
   const bundled = await loadBundledTracks();
   // Merge bundled tracks (from tracks/ folder next to the game) so a shared
   // folder works out of the box. Bundled ones are read-only in the menu.
