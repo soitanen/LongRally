@@ -1348,7 +1348,22 @@ function bindUi(): void {
     if (event.button === 2) {
       lookDrag = { mx: event.clientX, my: event.clientY };
       canvas3d.setPointerCapture(event.pointerId);
+      return;
     }
+    if (event.button !== 0) return;
+    if (
+      state.tool !== 'house' && state.tool !== 'spectator' && state.tool !== 'car' &&
+      state.tool !== 'forest' && state.tool !== 'field'
+    ) return;
+    const rect = canvas3d.getBoundingClientRect();
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+    const hit = renderer3d?.pickGround(nx, ny);
+    if (!hit) return;
+    const px = hit.x / Math.max(0.001, state.scale);
+    const py = hit.y / Math.max(0.001, state.scale);
+    if (state.tool === 'house' || state.tool === 'spectator' || state.tool === 'car') placeProp(px, py, state.tool);
+    else addAreaPoint(px, py);
   });
   canvas3d.addEventListener('pointermove', (event) => {
     if (!lookDrag) return;
@@ -1410,6 +1425,21 @@ function bindUi(): void {
   });
 }
 
+function placeProp(x: number, y: number, kind: 'house' | 'spectator' | 'car'): void {
+  pushUndo();
+  state.props.push({ x, y, kind, size: 1, heading: 0 });
+  state.dirty = true;
+  model3dDirty = true;
+  refreshPreview();
+}
+
+function addAreaPoint(x: number, y: number): void {
+  if (!pendingPolygon) pendingPolygon = [];
+  pendingPolygon.push({ x, y });
+  state.dirty = true;
+  refreshPreview();
+}
+
 function onPointerDown(event: PointerEvent): void {
   if (modalOpen) return;
   const pos = pointerPosition(event);
@@ -1469,25 +1499,12 @@ function onPointerDown(event: PointerEvent): void {
   }
 
   if (state.tool === 'house' || state.tool === 'spectator' || state.tool === 'car') {
-    pushUndo();
-    state.props.push({
-      x: pos.x,
-      y: pos.y,
-      kind: state.tool,
-      size: state.tool === 'house' ? 1 : 1,
-      heading: 0,
-    });
-    state.dirty = true;
-    model3dDirty = true;
-    refreshPreview();
+    placeProp(pos.x, pos.y, state.tool);
     return;
   }
 
   if (state.tool === 'forest' || state.tool === 'field') {
-    if (!pendingPolygon) pendingPolygon = [];
-    pendingPolygon.push({ x: pos.x, y: pos.y });
-    state.dirty = true;
-    refreshPreview();
+    addAreaPoint(pos.x, pos.y);
     return;
   }
 

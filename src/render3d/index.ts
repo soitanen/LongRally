@@ -116,6 +116,18 @@ export class Renderer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Editor: raycast the terrain under a normalised device coordinate. */
+  pickGround(nx: number, ny: number): { x: number; y: number } | null {
+    const terrain = this.world?.children[0] as THREE.Mesh | undefined;
+    if (!terrain) return null;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
+    const hit = ray.intersectObject(terrain, false)[0];
+    if (!hit) return null;
+    // three (x, height, z) -> game metres (x, y), then editor pixels.
+    return { x: hit.point.x, y: hit.point.z };
+  }
+
   setTrack(track: Track): void {
     this.track = track;
     if (this.world) {
