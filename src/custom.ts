@@ -33,6 +33,8 @@ export interface TerrainDemGrid {
   heights?: number[];
   /** Sparse cells sampled along the road corridor: [col, row, height]. */
   cells?: Array<[number, number, number]>;
+  /** Manually refined nodes: [editor x, editor y, height in metres]. */
+  extra?: Array<[number, number, number]>;
 }
 
 /** Object placed by hand in the editor. Coordinates are editor pixels. */
@@ -250,14 +252,20 @@ function isDem(v: unknown): v is TerrainDemGrid {
   if (!Number.isInteger(g.cols) || !Number.isInteger(g.rows) || g.cols < 1 || g.rows < 1) return false;
   if (Array.isArray(g.heights)) {
     if (g.heights.length !== g.cols * g.rows) return false;
-    return g.heights.every((h: unknown) => typeof h === 'number' && Number.isFinite(h));
+    if (!g.heights.every((h: unknown) => typeof h === 'number' && Number.isFinite(h))) return false;
+  } else if (Array.isArray(g.cells)) {
+    if (!g.cells.every((c: unknown) =>
+      Array.isArray(c) && c.length === 3 &&
+      Number.isInteger(c[0]) && Number.isInteger(c[1]) &&
+      c[0] >= 0 && c[0] < g.cols && c[1] >= 0 && c[1] < g.rows &&
+      typeof c[2] === 'number' && Number.isFinite(c[2]))) return false;
+  } else return false;
+  if (g.extra !== undefined) {
+    if (!Array.isArray(g.extra)) return false;
+    if (!g.extra.every((e: unknown) =>
+      Array.isArray(e) && e.length === 3 && e.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)))) return false;
   }
-  if (!Array.isArray(g.cells)) return false;
-  return g.cells.every((c: unknown) =>
-    Array.isArray(c) && c.length === 3 &&
-    Number.isInteger(c[0]) && Number.isInteger(c[1]) &&
-    c[0] >= 0 && c[0] < g.cols && c[1] >= 0 && c[1] < g.rows &&
-    typeof c[2] === 'number' && Number.isFinite(c[2]));
+  return true;
 }
 function isProp(v: unknown): v is CustomProp {
   if (!v || typeof v !== 'object') return false;

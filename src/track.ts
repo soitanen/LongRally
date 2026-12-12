@@ -740,7 +740,7 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 
 
-interface DemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights?:number[]; cells?:Array<[number,number,number]>; }
+interface DemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number]>; }
 const demCellCache = new WeakMap<DemGrid, Map<number, number>>();
 
 function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
@@ -961,6 +961,26 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
     heights.set(out);
   }
 
+  // Manually refined nodes are applied last so they keep their exact height.
+  for (const [ex, ey, eh] of dem?.extra ?? []) {
+    const radius = cell * 2.5;
+    const ec = (ex - x0) / cell;
+    const er = (ey - y0) / cell;
+    const c0 = Math.max(0, Math.floor(ec - 2.5));
+    const c1 = Math.min(cols - 1, Math.ceil(ec + 2.5));
+    const r0 = Math.max(0, Math.floor(er - 2.5));
+    const r1 = Math.min(rows - 1, Math.ceil(er + 2.5));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const d = Math.hypot(x0 + c * cell - ex, y0 + r * cell - ey);
+        if (d > radius) continue;
+        const w = 1 - d / radius;
+        const idx = r * cols + c;
+        heights[idx] = heights[idx] * (1 - w) + eh * w;
+      }
+    }
+  }
+
   return { x0, y0, cell, cols, rows, heights };
 }
 
@@ -1164,6 +1184,7 @@ export function generateCustomTrack(
     x0: input.terrainDem.x0 * input.scale,
     y0: input.terrainDem.y0 * input.scale,
     cell: input.terrainDem.cell * input.scale,
+    extra: (input.terrainDem.extra ?? []).map(([x, y, h]) => [x * input.scale, y * input.scale, h] as [number, number, number]),
   } : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
   // The road is a surface laid on top of the relief: after the terrain (and the

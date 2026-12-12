@@ -133,6 +133,9 @@ const flyKeys = new Set<string>();
 let lookDrag: { mx: number; my: number } | null = null;
 let selectedProp: number | null = null;
 let propDrag = false;
+let terrainDrag: { c: number; r: number; lastY: number; extra?: number } | null = null;
+let hoverNode: { c: number; r: number } | null = null;
+let hoverExtra: number | null = null;
 let editorTrack: Track | null = null;
 let editorBaseProps: Track['props'] = [];
 let propsDirty = false;
@@ -543,7 +546,7 @@ function toImage(sx: number, sy: number): { x: number; y: number } {
   return { x: (sx - viewW / 2) / cam.zoom + cam.x, y: (sy - viewH / 2) / cam.zoom + cam.y };
 }
 
-function pointerPosition(event: PointerEvent | WheelEvent): { mx: number; my: number; x: number; y: number } {
+function pointerPosition(event: { clientX: number; clientY: number }): { mx: number; my: number; x: number; y: number } {
   const rect = canvas.getBoundingClientRect();
   const mx = event.clientX - rect.left;
   const my = event.clientY - rect.top;
@@ -649,6 +652,56 @@ function editorDemHeight(dem: TerrainDemGrid, c: number, r: number): number | nu
   const h = map.get(r * dem.cols + c);
   return h === undefined ? null : h;
 }
+function setEditorDemHeight(dem: TerrainDemGrid, c: number, r: number, h: number): void {
+  if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) return;
+  if (dem.heights) {
+    dem.heights[r * dem.cols + c] = h;
+    return;
+  }
+  if (!dem.cells) dem.cells = [];
+  const idx = dem.cells.findIndex((cell) => cell[0] === c && cell[1] === r);
+  if (idx >= 0) dem.cells[idx][2] = h;
+  else dem.cells.push([c, r, h]);
+}
+
+function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
+  const drag = terrainDrag;
+  if (!drag || !state.terrainDem) return;
+  const dy = screenY - drag.lastY;
+  drag.lastY = screenY;
+  if (!dy) return;
+  if (drag.extra !== undefined && state.terrainDem.extra?.[drag.extra]) {
+    const node = state.terrainDem.extra[drag.extra];
+    node[2] -= dy * metresPerScreenPx;
+  } else {
+    const h = editorDemHeight(state.terrainDem, drag.c, drag.r);
+    if (h === null) return;
+    setEditorDemHeight(state.terrainDem, drag.c, drag.r, h - dy * metresPerScreenPx);
+  }
+  state.dirty = true;
+  model3dDirty = true;
+}
+
+function nearestExtraNode(x: number, y: number, radiusPx: number): number | null {
+  const extras = state.terrainDem?.extra;
+  if (!extras) return null;
+  let best = -1;
+  let bestD = radiusPx;
+  for (let i = 0; i < extras.length; i++) {
+    const d = Math.hypot(x - extras[i][0], y - extras[i][1]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best >= 0 ? best : null;
+}
+
+function nearestDemNode(x: number, y: number): { c: number; r: number } | null {
+  const dem = state.terrainDem;
+  if (!dem) return null;
+  const c = Math.round((x - dem.x0) / dem.cell);
+  const r = Math.round((y - dem.y0) / dem.cell);
+  return editorDemHeight(dem, c, r) === null ? null : { c, r };
+}
+
 function editorDemValues(dem: TerrainDemGrid): number[] {
   return dem.heights ? [...dem.heights] : (dem.cells ?? []).map((c) => c[2]);
 }
@@ -792,7 +845,8 @@ function drawProps(): void {
 
 function drawRawDem(): void {
   const raw = document.getElementById('show-raw-dem') as HTMLInputElement | null;
-  if (!raw?.checked || !state.terrainDem) return;
+  if (!raw?.checked && state.tool !== 'terrain') return;
+  if (!state.terrainDem) return;
   const dem = state.terrainDem;
   const c = ctx!;
   c.save();
@@ -810,14 +864,53 @@ function drawRawDem(): void {
   c.stroke();
   c.font = `${Math.max(8, 9 / cam.zoom)}px monospace`;
   c.fillStyle = '#ffd0a0';
-  for (let r = 0; r < dem.rows; r += 2) {
-    for (let col = 0; col < dem.cols; col += 2) {
+  const step = state.tool === 'terrain' ? 1 : 2;
+  for (let r = 0; r < dem.rows; r += step) {
+    for (let col = 0; col < dem.cols; col += step) {
       const h = editorDemHeight(dem, col, r);
       if (h === null) continue;
-      c.fillText(h.toFixed(0), dem.x0 + col * dem.cell + 2 / cam.zoom, dem.y0 + r * dem.cell - 2 / cam.zoom);
+      if (state.tool === 'terrain') {
+        c.beginPath();
+        c.arc(dem.x0 + col * dem.cell, dem.y0 + r * dem.cell, 2.5 / cam.zoom, 0, Math.PI * 2);
+        c.fillStyle = '#ffcc66';
+        c.fill();
+        c.fillStyle = '#ffd0a0';
+      }
+      c.fillText(h.toFixed(0), dem.x0 + col * dem.cell + 3 / cam.zoom, dem.y0 + r * dem.cell - 3 / cam.zoom);
     }
   }
+  // Extra refined nodes.
+  for (const [x, y, h] of dem.extra ?? []) {
+    c.beginPath();
+    c.arc(x, y, 4 / cam.zoom, 0, Math.PI * 2);
+    c.fillStyle = '#66ddff';
+    c.fill();
+    c.fillStyle = '#bff0ff';
+    c.fillText(h.toFixed(1), x + 4 / cam.zoom, y - 4 / cam.zoom);
+  }
   c.restore();
+
+  if (hoverExtra !== null && dem.extra?.[hoverExtra] && state.tool === 'terrain') {
+    const node = dem.extra[hoverExtra];
+    const sx = (node[0] - cam.x) * cam.zoom + viewW / 2;
+    const sy = (node[1] - cam.y) * cam.zoom + viewH / 2;
+    ctx!.font = 'bold 12px monospace';
+    ctx!.fillStyle = '#10160d';
+    ctx!.fillRect(sx + 8, sy - 26, 82, 20);
+    ctx!.fillStyle = '#bff0ff';
+    ctx!.fillText(`${node[2].toFixed(2)} м`, sx + 12, sy - 12);
+  } else if (hoverNode && state.tool === 'terrain') {
+    const h = editorDemHeight(dem, hoverNode.c, hoverNode.r);
+    if (h !== null) {
+      const sx = (dem.x0 + hoverNode.c * dem.cell - cam.x) * cam.zoom + viewW / 2;
+      const sy = (dem.y0 + hoverNode.r * dem.cell - cam.y) * cam.zoom + viewH / 2;
+      ctx!.font = 'bold 12px monospace';
+      ctx!.fillStyle = '#10160d';
+      ctx!.fillRect(sx + 8, sy - 26, 78, 20);
+      ctx!.fillStyle = '#ffe08a';
+      ctx!.fillText(`${h.toFixed(2)} м`, sx + 12, sy - 12);
+    }
+  }
 }
 
 function drawScene(): void {
@@ -1415,7 +1508,22 @@ function bindUi(): void {
   updateSurfaceButtons();
 
   canvas.addEventListener('pointerdown', onPointerDown);
-  canvas.addEventListener('dblclick', () => finishPolygon());
+  canvas.addEventListener('dblclick', (event) => {
+    if (state.tool === 'terrain' && state.terrainDem) {
+      const pos = pointerPosition(event);
+      const h = nearestDemNode(pos.x, pos.y);
+      const value = h ? editorDemHeight(state.terrainDem, h.c, h.r) ?? 0 : state.points[0]?.z ?? 0;
+      pushUndo();
+      if (!state.terrainDem.extra) state.terrainDem.extra = [];
+      state.terrainDem.extra.push([pos.x, pos.y, value]);
+      state.dirty = true;
+      model3dDirty = true;
+      refreshPreview();
+      toast('Добавлен узел рельефа (голубой) — тяните его мышью');
+      return;
+    }
+    finishPolygon();
+  });
   canvas3d.addEventListener('pointerdown', (event) => {
     if (event.button === 2) {
       lookDrag = { mx: event.clientX, my: event.clientY };
@@ -1451,17 +1559,23 @@ function bindUi(): void {
     const py = hit.y / Math.max(0.001, state.scale);
 
     if (state.tool === 'terrain') {
+      const dem = state.terrainDem;
+      if (!dem) return;
+      const extraIndex = nearestExtraNode(px, py, 12 / Math.max(0.001, state.scale));
+      if (extraIndex !== null) {
+        pushUndo();
+        terrainDrag = { c: 0, r: 0, lastY: event.clientY, extra: extraIndex };
+        hoverExtra = extraIndex;
+        try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
+        return;
+      }
+      const c = Math.round((px - dem.x0) / dem.cell);
+      const r = Math.round((py - dem.y0) / dem.cell);
+      if (editorDemHeight(dem, c, r) === null) return;
       pushUndo();
-      const strength = event.shiftKey ? -state.brushStrength : state.brushStrength;
-      state.terrainPaint.push({
-        x: px,
-        y: py,
-        z: strength,
-        r: state.brushRadius / Math.max(0.001, state.scale),
-      });
-      state.dirty = true;
-      model3dDirty = true;
-      refreshPreview();
+      terrainDrag = { c, r, lastY: event.clientY };
+      hoverNode = { c, r };
+      try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
       return;
     }
     if (state.tool === 'trace') {
@@ -1478,6 +1592,10 @@ function bindUi(): void {
     else addAreaPoint(px, py);
   });
   canvas3d.addEventListener('pointermove', (event) => {
+    if (terrainDrag) {
+      moveTerrainNode(event.clientY, state.scale * 0.5);
+      return;
+    }
     if (propDrag && selectedProp !== null) {
       const rect = canvas3d.getBoundingClientRect();
       const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1498,9 +1616,9 @@ function bindUi(): void {
     freeCam.pitch = clamp(freeCam.pitch - (event.clientY - lookDrag.my) * 0.005, -1.4, 1.4);
     lookDrag = { mx: event.clientX, my: event.clientY };
   });
-  canvas3d.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
-  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; propDrag = false; });
-  window.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
+  canvas3d.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
+  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
+  window.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
   canvas3d.addEventListener('wheel', (event) => {
     event.preventDefault();
     const step = (event.shiftKey ? 24 : 8) * (event.deltaY > 0 ? -1 : 1);
@@ -1639,14 +1757,7 @@ function onPointerDown(event: PointerEvent): void {
   const pos = pointerPosition(event);
 
   if (event.button === 2) {
-    if (state.tool === 'terrain') {
-      if (!insideImage(pos.x, pos.y)) return;
-      pushUndo();
-      state.terrainPaint.push({ x: pos.x, y: pos.y, z: -state.brushStrength, r: state.brushRadius / Math.max(0.001, state.scale) });
-      state.dirty = true;
-      refreshPreview();
-      return;
-    }
+    if (state.tool === 'terrain') return;
     const index = hitPoint(pos.mx, pos.my);
     if (index >= 0) deletePoint(index);
     return;
@@ -1668,11 +1779,30 @@ function onPointerDown(event: PointerEvent): void {
   }
 
   if (state.tool === 'terrain') {
-    if (!insideImage(pos.x, pos.y)) return;
+    if (!state.terrainDem) {
+      toast('Сначала подтяните DEM высоты', true);
+      return;
+    }
+    const dem = state.terrainDem;
+    const extraIndex = nearestExtraNode(pos.x, pos.y, 14 / Math.max(0.01, cam.zoom));
+    if (extraIndex !== null) {
+      pushUndo();
+      terrainDrag = { c: 0, r: 0, lastY: pos.my, extra: extraIndex };
+      hoverExtra = extraIndex;
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    const c = Math.round((pos.x - dem.x0) / dem.cell);
+    const r = Math.round((pos.y - dem.y0) / dem.cell);
+    const h = editorDemHeight(dem, c, r);
+    if (h === null) {
+      toast('Узел рельефа здесь отсутствует — добавьте его двойным кликом', true);
+      return;
+    }
     pushUndo();
-    state.terrainPaint.push({ x: pos.x, y: pos.y, z: state.brushStrength, r: state.brushRadius / Math.max(0.001, state.scale) });
-    state.dirty = true;
-    refreshPreview();
+    terrainDrag = { c, r, lastY: pos.my };
+    hoverNode = { c, r };
+    canvas.setPointerCapture(event.pointerId);
     return;
   }
 
@@ -1763,6 +1893,15 @@ function onPointerDown(event: PointerEvent): void {
 function onPointerMove(event: PointerEvent): void {
   const pos = pointerPosition(event);
 
+  if (terrainDrag) {
+    moveTerrainNode(event.clientY, state.scale / Math.max(0.01, cam.zoom));
+    return;
+  }
+  if (state.tool === 'terrain') {
+    hoverExtra = nearestExtraNode(pos.x, pos.y, 14 / Math.max(0.01, cam.zoom));
+    hoverNode = hoverExtra === null ? nearestDemNode(pos.x, pos.y) : null;
+  }
+
   if (pan) {
     cam.x = pan.camX - (pos.mx - pan.mx) / cam.zoom;
     cam.y = pan.camY - (pos.my - pan.my) / cam.zoom;
@@ -1796,6 +1935,7 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  terrainDrag = null;
   if (drag) {
     drag = null;
   }
