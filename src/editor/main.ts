@@ -1424,11 +1424,16 @@ function bindUi(): void {
     // Selection works with any tool: click directly on an existing object.
     const picked = renderer3d?.pickProp(nx, ny);
     if (picked !== null && picked !== undefined) {
-      selectedProp = picked;
-      propDrag = true;
-      syncPropEditor();
-      canvas3d.setPointerCapture(event.pointerId);
-      return;
+      // pickProp returns the index in the full scene props list; the first
+      // entries are procedural props, placed ones start after them.
+      const local = picked - editorBaseProps.length;
+      if (local >= 0 && local < state.props.length) {
+        selectedProp = local;
+        propDrag = true;
+        syncPropEditor();
+        try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
+        return;
+      }
     }
     if (
       state.tool !== 'house' && state.tool !== 'spectator' && state.tool !== 'car' &&
@@ -1465,6 +1470,12 @@ function bindUi(): void {
   canvas3d.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
   canvas3d.addEventListener('pointercancel', () => { lookDrag = null; propDrag = false; });
   window.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
+  canvas3d.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    const step = (event.shiftKey ? 24 : 8) * (event.deltaY > 0 ? -1 : 1);
+    freeCam.x += Math.cos(freeCam.yaw) * step;
+    freeCam.z += Math.sin(freeCam.yaw) * step;
+  }, { passive: false });
   canvas3d.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas3d.addEventListener('auxclick', (event) => event.preventDefault());
   canvas.addEventListener('pointermove', onPointerMove);
