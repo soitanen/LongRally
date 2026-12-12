@@ -105,10 +105,10 @@ function componentBBox(list) {
 }
 
 const bodyTris = [];
-const glassTris = [];
 const headlightTris = [];
 const taillightTris = [];
 const tailAmberTris = [];
+const trimDetailTris = [];
 let removedWheels = 0, removedInterior = 0, removedAntenna = 0;
 
 for (const list of componentTris.values()) {
@@ -121,18 +121,19 @@ for (const list of componentTris.values()) {
   // interior / headliner, not needed for the exterior shell
   if (n === 1508 || n === 894) { removedInterior += n; continue; }
 
-  // windscreen (two glass layers)
-  if ((n === 792 || n === 268) && b.y0 > -20 && b.y1 < 30 && b.z0 > 360) { glassTris.push(...list); continue; }
   // headlight lenses
   if (n === 2934 && b.y0 > 55 && b.z0 > 345) { headlightTris.push(...list); continue; }
   // vertical taillights on the rear pillars
   if (n === 6124 && b.y0 < -70 && b.z0 > 355) { taillightTris.push(...list); continue; }
   // small amber lenses low in the rear bumper
   if (n === 230 && b.y0 < -70 && b.z0 > 345) { tailAmberTris.push(...list); continue; }
+  // black mirrors and door handles
+  if (n === 4050 && b.y0 > 15 && b.y1 < 32 && b.z0 > 360) { trimDetailTris.push(...list); continue; }
+  if (n === 2200 && b.z0 > 355 && b.z1 < 370) { trimDetailTris.push(...list); continue; }
 
   bodyTris.push(...list);
 }
-console.log(`source tris ${triCount}; body ${bodyTris.length}; windscreen ${glassTris.length}; headlights ${headlightTris.length}`);
+console.log(`source tris ${triCount}; body ${bodyTris.length}; headlights ${headlightTris.length}; trim details ${trimDetailTris.length}`);
 console.log(`removed wheels ${removedWheels / 3}, interior ${removedInterior / 3}, antenna ${removedAntenna / 3}`);
 
 // --- simplification -------------------------------------------------------
@@ -176,10 +177,10 @@ async function simplify(triList, targetTris, label) {
 }
 
 const bodyGeo = await simplify(bodyTris, TARGET_BODY, 'body');
-const glassGeo = await simplify(glassTris, 220, 'windscreen');
 const headlightGeo = await simplify(headlightTris, 260, 'headlights');
 const taillightGeo = await simplify(taillightTris, 220, 'taillights');
 const tailAmberGeo = await simplify(tailAmberTris, 50, 'tail amber');
+const trimDetailGeo = await simplify(trimDetailTris, 180, 'trim details');
 
 // --- classify and group ---------------------------------------------------
 const groups = new Map();
@@ -221,24 +222,24 @@ function addGeometry(geo, colorFn) {
 
 function bodyColor(x, y, z, nx, ny, nz) {
   const ay = Math.abs(y);
-  // rear hatch glass
-  if (x < -0.90 && x > -1.86 && z > 0.89 && z < 1.39 && ay < 0.63 && nx < -0.04) return 'glassRear';
-  // side windows, with body-coloured A/B/C pillars between the x bands
-  if (z > 0.86 && z < 1.38 && ay > 0.50 && Math.abs(ny) > 0.38) {
-    if (x > -0.22 && x < 0.60) return 'glass';
-    if (x > -0.84 && x < -0.38) return 'glass';
-    if (x > -1.12 && x < -0.84) return 'glassRear';
-  }
+  // the roof itself is always body colour
+  if (z > 1.33) return 'body';
+  // windscreen: the front upper body panel between cowl and roof
+  if (x > 0.08 && x < 0.98 && z > 0.95 && z < 1.33 && ay < 0.68) return 'glass';
+  // rear hatch glass: rear/up-facing panel between spoiler and hatch panel
+  if (x > -1.76 && x < -0.95 && z > 0.87 && z < 1.34 && ay < 0.58 && nx < -0.20) return 'glassRear';
+  // front lower air intake
+  if (x > 1.60 && z > 0.20 && z < 0.37 && ay < 0.46 && nx > 0.15) return 'trim';
   // underbody / sills
   if (z < 0.11) return 'trim';
   return 'body';
 }
 
 addGeometry(bodyGeo, bodyColor);
-addGeometry(glassGeo, () => 'glass');
 addGeometry(headlightGeo, () => 'lightFront');
 addGeometry(taillightGeo, () => 'lightRear');
 addGeometry(tailAmberGeo, () => 'amber');
+addGeometry(trimDetailGeo, () => 'trim');
 
 const parts = [];
 for (const [color, g] of groups) {
@@ -251,6 +252,37 @@ function quad(name, color, p0, p1, p2, p3) {
 }
 function tri(name, color, p0, p1, p2) {
   parts.push({ name, type: 'tri', points: [p0, p1, p2].map((p) => ({ x: p[0], y: p[1], z: p[2] })), color, doubleSided: true });
+}
+// Black window pillars and rubber seals. These overlay the simplified shell so
+// the glass/body boundary stays clean.
+for (const s of [-1, 1]) {
+  const suf = s < 0 ? 'l' : 'r';
+  // A-pillar
+  quad(`a-pillar-${suf}`, 'trim',
+    [0.66, s * 0.822, 0.855], [0.58, s * 0.822, 0.855],
+    [0.06, s * 0.672, 1.352], [0.14, s * 0.672, 1.352]);
+  // B-pillar
+  quad(`b-pillar-${suf}`, 'trim',
+    [-0.27, s * 0.817, 0.855], [-0.33, s * 0.817, 0.855],
+    [-0.33, s * 0.667, 1.352], [-0.27, s * 0.667, 1.352]);
+  // C-pillar
+  quad(`c-pillar-${suf}`, 'trim',
+    [-0.84, s * 0.800, 0.855], [-0.92, s * 0.800, 0.855],
+    [-0.92, s * 0.660, 1.352], [-0.84, s * 0.660, 1.352]);
+  // beltline rubber seal
+  quad(`belt-seal-${suf}`, 'trim',
+    [0.66, s * 0.824, 0.850], [-0.96, s * 0.802, 0.850],
+    [-0.96, s * 0.802, 0.878], [0.66, s * 0.824, 0.878]);
+  // side glass overlays, slightly proud of the shell
+  quad(`door-glass-front-${suf}`, 'glass',
+    [0.65, s * 0.820, 0.862], [-0.27, s * 0.820, 0.862],
+    [-0.27, s * 0.670, 1.320], [0.11, s * 0.670, 1.320]);
+  quad(`door-glass-rear-${suf}`, 'glass',
+    [-0.33, s * 0.820, 0.862], [-0.86, s * 0.820, 0.862],
+    [-0.90, s * 0.670, 1.320], [-0.33, s * 0.670, 1.320]);
+  tri(`quarter-glass-${suf}`, 'glassRear',
+    [-0.95, s * 0.820, 0.862], [-1.14, s * 0.810, 0.862],
+    [-1.08, s * 0.700, 1.120]);
 }
 // front grille / badge / plate
 quad('grille', 'trim', [1.842, -0.31, 0.48], [1.842, 0.31, 0.48], [1.842, 0.31, 0.59], [1.842, -0.31, 0.59]);
@@ -271,8 +303,8 @@ const model = {
   style: 'boxy-pixel-3d',
   dimensions: { length: 3.86, width: 1.68, height: 1.44, wheelbase: 2.47, trackFront: 1.55, trackRear: 1.55, rideHeight: 0.16 },
   colors: {
-    body: '#2f7fd6', secondary: '#1f2937', cabin: '#15191d', glass: '#8fbad6', glassRear: '#6fb4d1',
-    trim: '#22272b', lightFront: '#fff2c8', lightRear: '#ff4a3a', amber: '#ffb54d', wheel: '#23282b', plate: '#d8dadc', accent: '#f2f2f2',
+    body: '#2f7fd6', secondary: '#1f2937', cabin: '#15191d', glass: '#7aa6bf', glassRear: '#5f8fa8',
+    trim: '#22272b', lightFront: '#e9f4ff', lightRear: '#ff4a3a', amber: '#ffb54d', wheel: '#23282b', plate: '#d8dadc', accent: '#f2f2f2',
   },
   wheels: { radius: 0.2726, width: 0.18, frontAxleX: 1.15, rearAxleX: -1.32, yOffset: 0.714, segments: 12, color: 'wheel' },
   parts,
