@@ -1,17 +1,20 @@
 import './style.css';
 import { GameAudio } from './audio';
 import { createCamera, setViewportHeight, snapCamera, updateCamera } from './camera';
-import { Hud } from './hud';
+import { Hud, type AssistConfigView } from './hud';
 import { Input } from './input';
 import { clamp, lerp, wrapAngle } from './math';
 // terrain height helper
 
 import {
   CAR_DEFS,
+  assistParams,
+  assistToggles,
   createCar,
   debugVehicle,
   gearAndRpm,
   getActiveCarId,
+  getActiveCarSpec,
   getCarDef,
   resetCar,
   setActiveCar,
@@ -58,6 +61,22 @@ type Phase = 'loading' | 'menu' | 'countdown' | 'running' | 'paused' | 'finished
 const canvas = document.getElementById('world') as HTMLCanvasElement;
 const renderer = new Renderer(canvas);
 const hud = new Hud();
+
+function applyAssistConfig(config: AssistConfigView): void {
+  assistToggles.enabled = config.enabled;
+  assistToggles.steering = config.steering;
+  assistToggles.traction = config.traction;
+  assistToggles.drift = config.drift;
+  assistToggles.brakes = config.brakes;
+  assistParams.steeringReach = config.reach;
+  assistParams.tractionSlipStart = config.slipStart;
+  const spec = getActiveCarSpec();
+  (spec as any).assistStrengths = config.strengths;
+}
+hud.hud.addEventListener('assistconfig', (event) => {
+  applyAssistConfig((event as CustomEvent<AssistConfigView>).detail);
+});
+applyAssistConfig(hud.getAssistConfig());
 const input = new Input();
 const audio = new GameAudio();
 
@@ -125,6 +144,7 @@ function saveSelectedCarId(id: string): void {
 }
 function applyCarSelection(id: string): void {
   const def = setActiveCar(id);
+  applyAssistConfig(hud.getAssistConfig());
   saveSelectedCarId(def.id);
   const el = document.getElementById('car-name');
   if (el) el.textContent = def.spec.name;
@@ -834,7 +854,8 @@ function update(dt: number): void {
         }
       }
 
-      updateCamera(camera, car, speedOf(car), dt, car.z);
+      const camZ = Number.isFinite(car.z) && track ? car.z : track ? terrainHeightAt(track.terrain, car.x, car.y) : 0;
+      updateCamera(camera, car, speedOf(car), dt, camZ);
       audio.update(audioParams(false));
       const gear = gearAndRpm(car).gear;
       hud.update(hudInfo(gear));
@@ -1251,6 +1272,13 @@ Object.assign(window, {
         ghostVisible: ghostPose !== null,
         gravelCount: renderer.gravelCount,
         gravelDebug: renderer.gravelDebug(car),
+        z: car.z,
+        vz: car.vz,
+        pitch: car.pitch,
+        roll: car.roll,
+        world: renderer.worldInfo(),
+        cam: { x: camera.x, y: camera.y, z: camera.z, viewHeading: camera.viewHeading, distance: camera.distance, height: camera.height },
+        assists: { ...assistToggles, ...assistParams },
       };
     },
     teleport(s: number) {
@@ -1261,7 +1289,7 @@ Object.assign(window, {
       query = queryTrack(track, car.x, car.y, idx);
       queryHint = idx;
       surface = surfaceAt(track, query);
-      snapCamera(camera, car.x, car.y);
+      snapCamera(camera, car.x, car.y, car.heading, car.z);
       ghostIndex = 0;
     },
     /** Advance the simulation without waiting for the next frames (debug/tests). */
@@ -1285,7 +1313,7 @@ Object.assign(window, {
     formatTime,
     /** Enable/disable every driving aid and the yaw stabiliser (debug). */
     setAssists(enabled: boolean) {
-      setAssistsEnabled(enabled);
+      hud.applyAssistConfig({ enabled });
     },
   },
 });

@@ -36,6 +36,17 @@ export interface ResultsData {
   penalties: number;
 }
 
+export interface AssistConfigView {
+  enabled: boolean;
+  steering: boolean;
+  traction: boolean;
+  drift: boolean;
+  brakes: boolean;
+  strengths: { steering: number; traction: number; drift: number; brakes: number };
+  reach: number;
+  slipStart: number;
+}
+
 export interface MenuCarOption {
   id: string;
   label: string;
@@ -102,6 +113,23 @@ export class Hud {
       gripCoef: byId('grip-coef'),
       gripAlt: document.getElementById('grip-alt') as HTMLElement,
       gripSurface: byId('grip-surface'),
+      assistMaster: byId('assist-master'),
+      assistOnSteering: byId('assist-on-steering'),
+      assistOnTraction: byId('assist-on-traction'),
+      assistOnDrift: byId('assist-on-drift'),
+      assistOnBrakes: byId('assist-on-brakes'),
+      assistValSteering: byId('assist-val-steering'),
+      assistValTraction: byId('assist-val-traction'),
+      assistValDrift: byId('assist-val-drift'),
+      assistValBrakes: byId('assist-val-brakes'),
+      assistReach: byId('assist-reach'),
+      assistSlip: byId('assist-slip'),
+      assistOutSteering: byId('assist-out-steering'),
+      assistOutTraction: byId('assist-out-traction'),
+      assistOutDrift: byId('assist-out-drift'),
+      assistOutBrakes: byId('assist-out-brakes'),
+      assistOutReach: byId('assist-out-reach'),
+      assistOutSlip: byId('assist-out-slip'),
     };
 
     const minimap = byId('minimap') as HTMLCanvasElement;
@@ -113,6 +141,77 @@ export class Hud {
     grip.width = GRIP_SIZE;
     grip.height = GRIP_SIZE;
     this.gripCtx = grip.getContext('2d');
+    this.bindAssists();
+  }
+
+  /** Current values from the assist panel; emitted on every change. */
+  getAssistConfig(): AssistConfigView {
+    const num = (el: HTMLElement) => Number((el as HTMLInputElement).value);
+    return {
+      enabled: this.assistEnabled,
+      steering: (this.els.assistOnSteering as HTMLInputElement).checked,
+      traction: (this.els.assistOnTraction as HTMLInputElement).checked,
+      drift: (this.els.assistOnDrift as HTMLInputElement).checked,
+      brakes: (this.els.assistOnBrakes as HTMLInputElement).checked,
+      strengths: {
+        steering: num(this.els.assistValSteering),
+        traction: num(this.els.assistValTraction),
+        drift: num(this.els.assistValDrift),
+        brakes: num(this.els.assistValBrakes),
+      },
+      reach: num(this.els.assistReach),
+      slipStart: num(this.els.assistSlip),
+    };
+  }
+
+  /** Apply a config coming from debug hooks and keep the sliders in sync. */
+  applyAssistConfig(config: Partial<AssistConfigView>): void {
+    if (config.enabled !== undefined) this.assistEnabled = config.enabled;
+    const setCheck = (el: HTMLElement, value: boolean | undefined) => {
+      if (value !== undefined) (el as HTMLInputElement).checked = value;
+    };
+    const setRange = (el: HTMLElement, value: number | undefined) => {
+      if (value !== undefined) (el as HTMLInputElement).value = String(value);
+    };
+    setCheck(this.els.assistOnSteering, config.steering);
+    setCheck(this.els.assistOnTraction, config.traction);
+    setCheck(this.els.assistOnDrift, config.drift);
+    setCheck(this.els.assistOnBrakes, config.brakes);
+    setRange(this.els.assistValSteering, config.strengths?.steering);
+    setRange(this.els.assistValTraction, config.strengths?.traction);
+    setRange(this.els.assistValDrift, config.strengths?.drift);
+    setRange(this.els.assistValBrakes, config.strengths?.brakes);
+    setRange(this.els.assistReach, config.reach);
+    setRange(this.els.assistSlip, config.slipStart);
+    this.emitAssistConfig();
+  }
+
+  private assistEnabled = false;
+
+  private emitAssistConfig(): void {
+    (this.els.assistOutSteering as HTMLOutputElement).textContent = Number((this.els.assistValSteering as HTMLInputElement).value).toFixed(2);
+    (this.els.assistOutTraction as HTMLOutputElement).textContent = Number((this.els.assistValTraction as HTMLInputElement).value).toFixed(2);
+    (this.els.assistOutDrift as HTMLOutputElement).textContent = Number((this.els.assistValDrift as HTMLInputElement).value).toFixed(2);
+    (this.els.assistOutBrakes as HTMLOutputElement).textContent = Number((this.els.assistValBrakes as HTMLInputElement).value).toFixed(2);
+    (this.els.assistOutReach as HTMLOutputElement).textContent = Number((this.els.assistReach as HTMLInputElement).value).toFixed(2);
+    (this.els.assistOutSlip as HTMLOutputElement).textContent = Number((this.els.assistSlip as HTMLInputElement).value).toFixed(2);
+    this.els.assistMaster.textContent = this.assistEnabled ? 'ВЫКЛЮЧИТЬ ВСЕ' : 'ВКЛЮЧИТЬ ВСЕ';
+    this.hud.dispatchEvent(new CustomEvent('assistconfig', { detail: this.getAssistConfig() }));
+  }
+
+  private bindAssists(): void {
+    this.els.assistMaster.addEventListener('click', () => {
+      this.assistEnabled = !this.assistEnabled;
+      this.emitAssistConfig();
+    });
+    for (const el of [
+      this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
+      this.els.assistValSteering, this.els.assistValTraction, this.els.assistValDrift, this.els.assistValBrakes,
+      this.els.assistReach, this.els.assistSlip,
+    ]) {
+      el.addEventListener('input', () => this.emitAssistConfig());
+    }
+    this.emitAssistConfig();
   }
 
   setStage(track: Track): void {

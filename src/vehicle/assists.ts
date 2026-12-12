@@ -1,18 +1,27 @@
 /**
- * Driving assists from Vehicle Fundamentals v1.5.0 (/assists/*).
+ * Driving assists from Vehicle Fundamentals v1.6.1 (/assists/*).
  *
  * Core rule: an assist may only take something away (steer, torque, brake),
  * never steer, accelerate or brake on its own.
  */
-import { clamp, clamp01, inverseLerp, lerp, moveTowards, signPos } from './mathx';
+import { clamp, clamp01, fade, inverseLerp, lerp, moveTowards, signPos } from './mathx';
 import type { AssistSettings } from './settings';
+
+/** Per-assist switches. The master switch stays off until the UI enables it. */
+export const assistToggles = { enabled: false, steering: true, traction: true, drift: true, brakes: true };
+
+/** Tunable assist parameters exposed to the UI. */
+export const assistParams = { steeringReach: 0.7, tractionSlipStart: 0.2 };
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
-const BASE_REACH = 0.7;
+const MIN_REACH = 0.5;
 const MAX_REACH = 1.2;
+const REAR_GRIP = 0.5;
+const REAR_SLIDING = 1.1;
 const REACH_GROWTH = 1.5;
 const REACH_DECAY = 0.5;
+const REACH_BACK = 1.5;
 const MIN_LEAD_SPEED = 3;
 const REVERSE_FADE_START = 1;
 const REVERSE_FADE_END = 3;
@@ -25,11 +34,9 @@ const CONTROL_MIN_SLIDE = 20;
 const HOLD_MIN_SLIDE = 8;
 const CONTROL_THROTTLE = 0.3;
 const LIFT_THROTTLE = 0.15;
-const COUNTER_FADE_ANGLE = 1;
 const COUNTER_MEMORY = 1.5;
 const SPINNING_ANGLE = 75;
 const BACKWARDS_ANGLE = 90;
-const TRACTION_SLIP_START = 0.2;
 const TRACTION_SLIP_FULL = 0.6;
 const TRACTION_CUT_RATE = 8;
 const TRACTION_RECOVER_RATE = 3;
@@ -44,7 +51,18 @@ const TRACTION_BRAKE_RELEASE = 3;
 export let assistsEnabled = false;
 
 export function setAssistsEnabled(enabled: boolean): void {
+  assistToggles.enabled = enabled;
   assistsEnabled = enabled;
+}
+
+/** Effective assist strengths: settings scaled by their switches and master. */
+function strengthsOf(settings: AssistSettings) {
+  return {
+    steering: assistToggles.enabled && assistToggles.steering ? clamp01(settings.steering) : 0,
+    traction: assistToggles.enabled && assistToggles.traction ? clamp01(settings.traction) : 0,
+    drift: assistToggles.enabled && assistToggles.drift ? clamp01(settings.drift) : 0,
+    brakes: assistToggles.enabled && assistToggles.brakes ? clamp01(settings.brakes) : 0,
+  };
 }
 
 export interface AssistInput {
@@ -60,10 +78,13 @@ export interface AssistInput {
   /** Change of slide angle, rad/s. */
   slideRate: number;
   forwardSpeed: number;
+  /** Speed along the direction of travel: a slide with the tail out counts forwards. */
+  travelSpeed: number;
   lateralSpeed: number;
   yawRate: number;
   speedSquared: number;
   minTurnRadius: number;
+  /** Lowest lateral grip under any wheel (min-µ surface). */
   lateralPeakGrip: number;
   /** Roll-over threshold in g; Infinity when grip gives out first. */
   rollGrip: number;
@@ -76,11 +97,25 @@ export interface AssistOutput {
   steer: number;
   handbrake: number;
   driftIntent: number;
+  /** How much the driver shows they hold a slide, 0..1. */
+  driftControl: number;
   /** Torque multiplier for the rear axle during a drift. */
   driftDrive: number;
   tractionScale: number;
   tractionBrakeLevel: number;
+  /** How far the traction brake lets go for a slide (rear axle). */
+  tractionBrakeRelease: number;
   counterSteer: number;
+  /** Rear slip as a share of the tire's peak slip angle. */
+  rearSlip: number;
+  slideAngle: number;
+  slideRate: number;
+  rearSlideAngle: number;
+  /** Effective strengths after applying the toggles and the master switch. */
+  steering: number;
+  traction: number;
+  drift: number;
+  brakes: number;
   /** Per-axle values for the wheel model. */
   antiLock: number;
   corneringBrakes: number;
@@ -102,7 +137,7 @@ export class AssistState {
   tractionScale = 1;
   tractionBrakeLevel = 0;
   previousSlideAngle = 0;
-  reach = BASE_REACH;
+  reach = assistParams.steeringReach;
   handbrakeHeld = 0;
 
   reset(): void {
@@ -113,20 +148,50 @@ export class AssistState {
     this.tractionScale = 1;
     this.tractionBrakeLevel = 0;
     this.previousSlideAngle = 0;
-    this.reach = BASE_REACH;
+    this.reach = assistParams.steeringReach;
     this.handbrakeHeld = 0;
   }
 
+  /**
+   * 1.6.1 reach: the rear's spare grip sets the room. Up to half the peak slip
+   * angle the reach may grow to 1.2; by 1.1 times the peak it shrinks to 0.5.
+   */
+  private updateReach(steer: number, gripSteer: number, rearSlip: number, dt: number): void {
+    const room = lerp(MAX_REACH, MIN_REACH, inverseLerp(REAR_GRIP, REAR_SLIDING, rearSlip));
+    const asksMore = Math.abs(steer) > this.reach * gripSteer;
+    const target = asksMore ? room : assistParams.steeringReach;
+    const rate = target > this.reach ? REACH_GROWTH : room < this.reach ? REACH_BACK : REACH_DECAY;
+    const minReach = Math.min(assistParams.steeringReach, MIN_REACH);
+    this.reach = clamp(moveTowards(this.reach, target, rate * dt), minReach, MAX_REACH);
+  }
+
   update(input: AssistInput, settings: AssistSettings): AssistOutput {
+    // The master toggle may be set directly by the UI; keep the legacy export
+    // in sync so every reader sees the same master state.
+    assistsEnabled = assistToggles.enabled;
+    const strength = strengthsOf(settings);
+    const peakSlipAngle = Math.atan(Math.tan(6 * DEG_TO_RAD));
+    const rearSlip = input.rearSlideAngle / peakSlipAngle;
+
     if (!assistsEnabled) {
       return {
         steer: input.steer,
         handbrake: input.handbrake,
         driftIntent: 0,
+        driftControl: 0,
         driftDrive: 1,
         tractionScale: 1,
         tractionBrakeLevel: 0,
+        tractionBrakeRelease: 0,
         counterSteer: 0,
+        rearSlip,
+        slideAngle: input.slideAngle,
+        slideRate: input.slideRate,
+        rearSlideAngle: input.rearSlideAngle,
+        steering: 0,
+        traction: 0,
+        drift: 0,
+        brakes: 0,
         antiLock: 0,
         corneringBrakes: 0,
         driftGrip: 0,
@@ -137,8 +202,8 @@ export class AssistState {
         sidewaysFade: 0,
       };
     }
+
     const dt = input.dt;
-    const peakSlipAngle = Math.atan(Math.tan(6 * DEG_TO_RAD));
 
     // Requested drift: handbrake or burnout at low speed.
     const burnoutSlide = input.burnout > 0 && input.speedSquared < (10 / 3.6) ** 2 ? 1 : 0;
@@ -150,7 +215,7 @@ export class AssistState {
     }
 
     // Drift control needs sustained rear slip and the driver steering into it.
-    const minSlide = lerp(CONTROL_MIN_SLIDE, HOLD_MIN_SLIDE, this.driftIntent * settings.drift) * DEG_TO_RAD;
+    const minSlide = lerp(CONTROL_MIN_SLIDE, HOLD_MIN_SLIDE, this.driftIntent * strength.drift) * DEG_TO_RAD;
     const isSliding = input.speedSquared > 1 && input.rearSlideAngle >= minSlide;
     const towardsSlide = input.steer * signPos(input.lateralSpeed) * signPos(input.forwardSpeed);
     const backsOff =
@@ -181,40 +246,38 @@ export class AssistState {
           inverseLerp(BACKWARDS_ANGLE * DEG_TO_RAD, SPINNING_ANGLE * DEG_TO_RAD, travelAngle * DEG_TO_RAD)
         : 0;
 
-    // Steering assist: grip limit, reach, lead and roll-over limit.
+    // Steering assist: grip limit, rear-slip reach, lead and roll-over limit.
     const speedSquared = Math.max(1, input.speedSquared);
     // Braking unloads the rear axle. Without trimming the requested steer the
     // front axle builds more yaw moment than the rear can oppose, and the car
     // spins even under a light trail brake.
     const brakingGrip = 1 - 0.45 * clamp01(input.brake);
     const gripSteer = ((input.lateralPeakGrip * 9.81 * input.minTurnRadius) / speedSquared) * brakingGrip;
-    const asksMore = Math.abs(input.steer) > Math.abs(this.reach * gripSteer);
-    const room = MAX_REACH * gripSteer;
-    const reachRate = asksMore ? REACH_GROWTH : REACH_DECAY;
-    this.reach = clamp(moveTowards(this.reach, asksMore ? room : BASE_REACH, reachRate * dt), BASE_REACH, MAX_REACH);
+    this.updateReach(input.steer, gripSteer, rearSlip, dt);
 
-    let limited = clamp(input.steer, -this.reach * gripSteer, this.reach * gripSteer);
+    const maxSteer = this.reach * gripSteer;
+    let limited = clamp(input.steer, -maxSteer, maxSteer);
     if (input.forwardSpeed > MIN_LEAD_SPEED) {
       const yawSteer = (input.yawRate * input.minTurnRadius) / input.forwardSpeed;
       const led = limited + 2 * (limited - yawSteer);
       limited = input.steer > 0 ? clamp(led, 0, input.steer) : clamp(led, input.steer, 0);
     }
-    limited = lerp(limited, input.steer, clamp01(counterSteer));
-    limited = lerp(limited, input.steer, this.driftIntent);
+    limited = fade(limited, input.steer, clamp01(counterSteer));
+    limited = fade(limited, input.steer, this.driftIntent);
     const rollSteer = (input.rollGrip * 9.81 * input.minTurnRadius) / speedSquared;
     limited = clamp(limited, -rollSteer, rollSteer);
-    const reverseFade = input.forwardSpeed < 0
-      ? inverseLerp(-REVERSE_FADE_END, -REVERSE_FADE_START, input.forwardSpeed)
+    const reverseFade = input.travelSpeed < 0
+      ? inverseLerp(-REVERSE_FADE_END, -REVERSE_FADE_START, input.travelSpeed)
       : 1;
-    limited = lerp(input.steer, limited, reverseFade);
+    limited = fade(input.steer, limited, reverseFade);
     const sidewaysFade = inverseLerp(SIDEWAYS_START_ANGLE * DEG_TO_RAD, SIDEWAYS_ANGLE * DEG_TO_RAD, input.slideAngle);
-    limited = lerp(limited, input.steer, sidewaysFade);
-    const steer = lerp(input.steer, limited, clamp01(settings.steering));
+    limited = fade(limited, input.steer, sidewaysFade);
+    const steer = fade(input.steer, limited, strength.steering);
 
     // Traction control cuts only the pushing part of drive torque.
     const spin = input.forwardSpeed !== 0 ? Math.max(0, input.drivenSlip * signPos(input.throttle)) : 0;
-    const targetScale = lerp(
-      1 - inverseLerp(TRACTION_SLIP_START, TRACTION_SLIP_FULL, spin),
+    const targetScale = fade(
+      1 - inverseLerp(assistParams.tractionSlipStart, TRACTION_SLIP_FULL, spin),
       this.driftControl,
       this.driftIntent,
     );
@@ -223,7 +286,7 @@ export class AssistState {
       targetScale,
       (targetScale < this.tractionScale ? TRACTION_CUT_RATE : TRACTION_RECOVER_RATE) * dt,
     );
-    const brakeTarget = spin > TRACTION_SLIP_START ? 1 : 0;
+    const brakeTarget = spin > assistParams.tractionSlipStart ? 1 : 0;
     this.tractionBrakeLevel = moveTowards(
       this.tractionBrakeLevel,
       brakeTarget,
@@ -234,28 +297,32 @@ export class AssistState {
     let handbrake = input.handbrake;
     if (handbrake > 0) this.handbrakeHeld += dt;
     else this.handbrakeHeld = 0;
-    if (handbrake > 0 && settings.drift > 0) {
+    if (handbrake > 0 && strength.drift > 0) {
       const pullSpeed = Math.abs(input.forwardSpeed);
-      const strength =
+      const pullStrength =
         inverseLerp(50 / 3.6, 80 / 3.6, pullSpeed) *
         (1 - inverseLerp(0.8, 1.5, this.handbrakeHeld)) *
-        settings.drift;
+        strength.drift;
       const angle = input.slideAngle + 0.2 * Math.max(0, input.slideRate);
-      handbrake *= lerp(1, 1 - inverseLerp(20 * DEG_TO_RAD, 30 * DEG_TO_RAD, angle), strength);
+      handbrake *= fade(
+        1,
+        1 - inverseLerp(20 * DEG_TO_RAD, 30 * DEG_TO_RAD, angle),
+        pullStrength,
+      );
       if (input.rollGrip < 1.2) {
         const lateral = (Math.abs(input.yawRate) * Math.sqrt(speedSquared)) / (input.rollGrip * 9.81);
-        handbrake *= lerp(1, 1 - inverseLerp(0.6, 1, lateral), settings.steering);
+        handbrake *= fade(1, 1 - inverseLerp(0.6, 1, lateral), strength.steering);
       }
     }
 
     // Drift drive: reduce power past the target slide angle.
     const slide = input.slideAngle + 0.15 * Math.max(0, input.slideRate);
-    const control = this.driftControl * settings.drift;
+    const control = this.driftControl * strength.drift;
     const from = lerp(45, 50, control) * DEG_TO_RAD;
     const to = lerp(60, 70, control) * DEG_TO_RAD;
     let share = lerp(1, lerp(0.2, 0.35, control), inverseLerp(from, to, slide));
-    share = lerp(1, share, Math.abs(input.steer) * counterSteer);
-    const driftDrive = settings.drift > 0 && input.throttle !== 0 ? lerp(1, share, settings.drift) : 1;
+    share = fade(1, share, Math.abs(input.steer) * counterSteer);
+    const driftDrive = strength.drift > 0 && input.throttle !== 0 ? fade(1, share, strength.drift) : 1;
 
     this.previousSlideAngle = input.slideAngle;
 
@@ -263,13 +330,23 @@ export class AssistState {
       steer,
       handbrake,
       driftIntent: this.driftIntent,
+      driftControl: this.driftControl,
       driftDrive,
       tractionScale: this.tractionScale,
       tractionBrakeLevel: this.tractionBrakeLevel,
+      tractionBrakeRelease: this.driftIntent,
       counterSteer,
-      antiLock: settings.brakes,
-      corneringBrakes: (1 - this.driftIntent) * settings.brakes,
-      driftGrip: this.driftControl * settings.drift,
+      rearSlip,
+      slideAngle: input.slideAngle,
+      slideRate: input.slideRate,
+      rearSlideAngle: input.rearSlideAngle,
+      steering: strength.steering,
+      traction: strength.traction,
+      drift: strength.drift,
+      brakes: strength.brakes,
+      antiLock: strength.brakes,
+      corneringBrakes: (1 - this.driftIntent) * strength.brakes,
+      driftGrip: this.driftControl * strength.drift,
       driftIntentForWheel: this.driftIntent,
       gripSteer,
       reach: this.reach,

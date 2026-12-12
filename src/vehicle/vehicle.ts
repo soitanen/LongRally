@@ -6,9 +6,9 @@
  */
 import type { CarInput, CarState, SurfaceGrip } from '../physics';
 import type { VehicleSettings, AxleSettings } from './settings';
-import { ScaledCurve, clamp, clamp01, inverseLerp, lerp, moveTowards, wrapAngle } from './mathx';
+import { ScaledCurve, clamp, clamp01, fade, inverseLerp, lerp, moveTowards, signPos, wrapAngle } from './mathx';
 import { TireWheel, type TireForce, type Vec3 } from './tire';
-import { AssistState, applyPedalRamps, assistsEnabled } from './assists';
+import { AssistState, applyPedalRamps, assistToggles, type AssistOutput } from './assists';
 import { Drive, splitAxleTorque } from './drivetrain';
 
 /** Fixed step used by the spec (50 Hz). Rendering keeps its own frame rate. */
@@ -69,6 +69,28 @@ export interface VehicleSnapshot {
 
 const AIR_DENSITY = 1.225;
 const GRAVITY = 9.81;
+const DEG_TO_RAD = Math.PI / 180;
+/** Tire peak slip angle, ≈6° — the window half-width of the wheel limit. */
+const PEAK_SLIP_ANGLE = Math.atan(Math.tan(6 * DEG_TO_RAD));
+const STEER_LIMIT_START_SPEED = 1; // m/s at the wheel mount
+const STEER_LIMIT_FULL_SPEED = 3;
+const SIDEWAYS_START_ANGLE = 75 * DEG_TO_RAD;
+const SIDEWAYS_ANGLE = 90 * DEG_TO_RAD;
+const COUNTER_STEER_LEAD = 0.1; // s, window closes ahead of a returning slide
+/** Counter-steer is free: widen the window by up to 90° with the counter-steer share. */
+const COUNTER_STEER_WINDOW = 90 * DEG_TO_RAD;
+const HOLD_SLIDE_ANGLE = 40 * DEG_TO_RAD;
+const HOLD_GAIN = 1.5;
+const HOLD_LOOK_AHEAD = 0.1; // s
+const LIFT_THROTTLE = 0.15;
+const CONTROL_THROTTLE = 0.3;
+const SLIDE_SPEED = 2; // m/s: slower it is a reverse or a roll
+const BACKWARDS_TOLERANCE = 0.577; // tan 30°: further off axis it is a slide
+const TRACTION_BRAKE_BUILD = 5;
+const TRACTION_BRAKE_RELEASE = 3;
+const TRACTION_BRAKE_READY_SHARE = 0.9;
+const SPIN_STOP_TIME = 0.2; // s
+const SPIN_OVERLOAD = 1.25;
 
 export class Vehicle {
   readonly settings: VehicleSettings;
@@ -76,6 +98,8 @@ export class Vehicle {
   private readonly wheels: WheelEntry[] = [];
   private readonly drive: Drive;
   private readonly assists = new AssistState();
+  /** Per-axle traction brake pressure (0..1), built and released like brake pressure. */
+  private readonly tractionBrakeLevels: number[] = [];
   /** Slope used by the 2D ground query; set by the physics facade per step. */
   readonly groundState: { value: number; heading: number };
   private acc = 0;
@@ -105,6 +129,7 @@ export class Vehicle {
     this.groundState = groundState;
     this.drive = new Drive(settings.engine, settings.gearbox);
     for (let a = 0; a < settings.axles.length; a++) {
+      this.tractionBrakeLevels[a] = 0;
       const axle = settings.axles[a];
       for (const side of [-1, 1]) {
         const wheel = new TireWheel(axle.tire, axle.wheelRadius, axle.wheelMass);
@@ -154,6 +179,7 @@ export class Vehicle {
     this.currPose = null;
     this.drive.reset();
     this.assists.reset();
+    for (let a = 0; a < this.tractionBrakeLevels.length; a++) this.tractionBrakeLevels[a] = 0;
     this.throttleLimit = 1;
     this.throttleApplied = 0;
     this.brakeApplied = 0;
@@ -239,6 +265,17 @@ export class Vehicle {
     const mass = s.mass;
     const { u: u0, v: v0 } = this.localVelocity(snap);
     const speed = Math.hypot(u0, v0);
+    // speedForward is the signed speed along the car's axis; travelSpeed is
+    // what the driver reads. A slide with the tail swung round counts as
+    // forwards so pedals and gearbox do not read it as a reverse.
+    const speedForward = u0;
+    let travelSpeed = speedForward;
+    if (speedForward < 0) {
+      const planar = Math.hypot(u0, v0);
+      if (planar >= SLIDE_SPEED && Math.abs(v0) > -speedForward * BACKWARDS_TOLERANCE) {
+        travelSpeed = planar;
+      }
+    }
 
     // --- 1..2: input snapshot and local/slide velocities -----------------
     const burnout =
@@ -249,12 +286,12 @@ export class Vehicle {
           : 0;
     // Pressing forward while reversing must brake first; forward drive is only
     // engaged once the car has almost stopped rolling backwards.
-    const forwardBrake = rawInput.throttle > 0.05 && u0 < -0.8;
-    const wantsReverse = !forwardBrake && rawInput.brake > 0.05 && rawInput.throttle < 0.05 && u0 <= 1.0;
+    const forwardBrake = rawInput.throttle > 0.05 && travelSpeed < -0.8;
+    const wantsReverse = !forwardBrake && rawInput.brake > 0.05 && rawInput.throttle < 0.05 && travelSpeed <= 1.0;
     const rawThrottle = forwardBrake ? 0 : wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
     const rawBrake = forwardBrake ? clamp01(rawInput.throttle) : burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
-    const ramps = assistsEnabled
-      ? applyPedalRamps(rawThrottle, rawBrake, speed, this.assists.driftIntent, dt, this)
+    const ramps = assistToggles.enabled
+      ? applyPedalRamps(rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this)
       : { throttle: rawThrottle, brake: rawBrake };
     const throttle = ramps.throttle;
     const brake = ramps.brake;
@@ -272,7 +309,7 @@ export class Vehicle {
     // wheels walk the tail around. The spec's tire forces reach an equilibrium
     // too early for that manoeuvre, so add a modest yaw moment in this case.
     const reverseSpin =
-      assistsEnabled && throttle < -0.3 && u0 < -2 && Math.abs(rawInput.steer) > 0.5;
+      assistToggles.enabled && throttle < -0.3 && travelSpeed < -2 && Math.abs(rawInput.steer) > 0.5;
 
     const slideAngle = Math.atan2(Math.abs(v0), Math.abs(u0));
     const rearLocalX = s.axles[s.axles.length - 1].position;
@@ -283,7 +320,9 @@ export class Vehicle {
 
     // --- 3..4: assist intentions and steering ---------------------------
     const minTurnRadius = s.turningCircle * 0.5;
-    const lateralPeak = this.wheels.length ? this.wheels[0].wheel.lateralPeak : 1.05;
+    // The weakest surface under any wheel limits the steer the tires can use.
+    let lateralPeak = 1.05;
+    for (const w of this.wheels) lateralPeak = Math.min(lateralPeak, w.wheel.lateralPeak);
     const track = s.axles[0].trackWidth;
     const rollThreshold = track / (2 * Math.max(0.01, s.com.z));
     const rollGrip = rollThreshold < lateralPeak ? role(rollThreshold) : Infinity;
@@ -297,7 +336,8 @@ export class Vehicle {
         slideAngle,
         rearSlideAngle,
         slideRate,
-        forwardSpeed: u0,
+        forwardSpeed: speedForward,
+        travelSpeed,
         lateralSpeed: v0,
         yawRate: snap.yawRate,
         speedSquared: speed * speed,
@@ -312,9 +352,13 @@ export class Vehicle {
     this.lastAssist = assistOut;
     snap.steer = lerp(snap.steer, assistOut.steer, 1 - Math.exp(-16 * dt));
 
-    // Ackermann: steer angle for every wheel around the shared turn centre.
+    // Ackermann first, then the per-wheel window around each mount's line of
+    // travel. Only the steering assist (and its counter-steer share) applies it.
     for (const w of this.wheels) {
       w.steerAngle = this.ackermann(w, assistOut.steer, minTurnRadius);
+      if (assistOut.steering > 0) {
+        w.steerAngle = this.limitWheelSteer(w, u0, v0, snap.yawRate, assistOut, throttle);
+      }
     }
 
     // --- 5: wheel contacts, spring/damper, anti-roll ---------------------
@@ -342,8 +386,9 @@ export class Vehicle {
       // a teleport or lift must not produce a huge damper impulse.
       const compressionSpeed = -mountVz;
       w.grounded = w.compression > 1e-4;
+      const maxSpringForce = mass * GRAVITY * 2; // cap a DEM spike / hard landing
       w.suspensionForce = w.grounded
-        ? Math.max(0, w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed)
+        ? clamp(w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed, 0, maxSpringForce)
         : 0;
       // The tire's vertical load is the full suspension force (spring + damper
       // + anti-roll), exactly as in the reference model.
@@ -387,8 +432,8 @@ export class Vehicle {
       throttle,
       drivenWheelSpeed,
       drivenRollingSpeed,
-      travelSpeed: u0,
-      speedForward: u0,
+      travelSpeed,
+      speedForward,
       grounded: driven.some((w) => w.grounded),
       driftIntent: assistOut.driftIntent,
       dt,
@@ -415,15 +460,16 @@ export class Vehicle {
       }
       let axleTorque = driveOut.torque * driveShare;
       if (isRearAxle) axleTorque *= assistOut.driftDrive;
-      axleTorque *= lerp(1, assistOut.tractionScale, s.assists.traction);
+      axleTorque *= fade(1, assistOut.tractionScale, assistOut.traction);
 
-      const [leftT, rightT] = splitAxleTorque(
+      let [leftT, rightT] = splitAxleTorque(
         axleTorque,
         axle.limitedSlip,
         axleWheels[0]?.wheel.shownAngularVelocity ?? 0,
         axleWheels[1]?.wheel.shownAngularVelocity ?? 0,
         axleWheels.some((w) => w.wheel.hasOwnSpin),
       );
+      const wheelInertia = driveOut.inertia * (bothSpinning(axleWheels) ? 0.5 : 0.25);
       const brakeTorque = s.maxBrakeTorque * brake * axle.brakeShare;
       const handbrakeTorque = s.maxHandbrakeTorque * assistOut.handbrake * axle.handbrakeShare;
       const wheelAssists = {
@@ -431,8 +477,46 @@ export class Vehicle {
         corneringBrakes: isRearAxle ? assistOut.corneringBrakes : 0,
         driftGrip: isRearAxle ? assistOut.driftGrip : 0,
       };
-      const spinBrake =
-        assistOut.tractionBrakeLevel * s.assists.traction * brakeTorque * 0.35;
+
+      // Full traction brake on this axle (Vehicle Fundamentals 1.6.1): the
+      // weaker wheel keeps only what its tire passes on; anything above that
+      // is taken away as brake torque, and its own spin is braked back towards
+      // road speed within SPIN_STOP_TIME.
+      const leftWheel = axleWheels[0];
+      const rightWheel = axleWheels[1];
+      const leftPeak = leftWheel ? leftWheel.wheel.peakTorque(leftWheel.load) : 0;
+      const rightPeak = rightWheel ? rightWheel.wheel.peakTorque(rightWheel.load) : 0;
+      const isLeftWeak = leftPeak < rightPeak;
+      const weakIndex = isLeftWeak ? 0 : 1;
+      const weak = isLeftWeak ? leftWheel : rightWheel;
+      const weakTorque = Math.abs(isLeftWeak ? leftT : rightT);
+      const strongTorque = Math.abs(isLeftWeak ? rightT : leftT);
+      const weakPeak = Math.min(leftPeak, rightPeak);
+      const strongPeak = Math.max(leftPeak, rightPeak);
+      const excess = Math.max(0, weakTorque - weakPeak);
+      const strongOverload = strongPeak > 0 ? strongTorque / strongPeak : Infinity;
+      // An all-wheel-drive burnout keeps the front traction brake as a diff lock.
+      const release = isRearAxle
+        ? assistOut.tractionBrakeRelease
+        : assistOut.tractionBrakeRelease * (1 - burnoutToRear);
+      const strength = (1 - inverseLerp(1, SPIN_OVERLOAD, strongOverload)) * (1 - release) * assistOut.traction;
+      const target =
+        ((weakTorque >= TRACTION_BRAKE_READY_SHARE * weakPeak) || (weak?.wheel.hasOwnSpin ?? false)) && strength > 0
+          ? 1
+          : 0;
+      let level = this.tractionBrakeLevels[a] ?? 0;
+      level = moveTowards(level, target, (target > level ? TRACTION_BRAKE_BUILD : TRACTION_BRAKE_RELEASE) * dt);
+      this.tractionBrakeLevels[a] = level;
+      let weakSpinBrake = 0;
+      if (weak && weak.wheel.hasOwnSpin && weak.grounded) {
+        const spin = Math.abs(weak.wheel.angularVelocity - weak.wheel.forwardSpeed / weak.wheel.radius);
+        weakSpinBrake = ((weak.wheel.inertia + wheelInertia) * spin / SPIN_STOP_TIME) * strength * level;
+      }
+      const tractionBrakeTorque = excess * strength * level;
+      if (tractionBrakeTorque > 0) {
+        if (isLeftWeak) leftT = moveTowards(leftT, 0, tractionBrakeTorque);
+        else rightT = moveTowards(rightT, 0, tractionBrakeTorque);
+      }
 
       for (let i = 0; i < axleWheels.length; i++) {
         const w = axleWheels[i];
@@ -452,8 +536,8 @@ export class Vehicle {
             driveTorque: i === 0 ? leftT : rightT,
             brakeTorque,
             handbrakeTorque,
-            drivelineInertia: driveOut.inertia * (bothSpinning(axleWheels) ? 0.5 : 0.25),
-            spinBrake,
+            drivelineInertia: wheelInertia,
+            spinBrake: i === weakIndex ? weakSpinBrake : 0,
             grounded: w.grounded,
             assists: wheelAssists,
             dt,
@@ -494,9 +578,13 @@ export class Vehicle {
       rollTorque += w.suspensionForce * w.localY;
       groundedCount++;
     }
-    snap.vz += ((fz - mass * GRAVITY) / mass) * dt;
+    snap.vz = clamp(snap.vz + ((fz - mass * GRAVITY) / mass) * dt, -40, 40);
     snap.vz *= Math.exp(-0.02 * dt);
     snap.z += snap.vz * dt;
+    if (!Number.isFinite(snap.z) || !Number.isFinite(snap.vz)) {
+      snap.z = centerGround.height;
+      snap.vz = 0;
+    }
 
     pitchTorque += pitchTire;
     rollTorque += rollTire;
@@ -535,7 +623,7 @@ export class Vehicle {
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.
     const steerDemand = Math.abs(assistOut.steer);
-    const stabilityDamping = !assistsEnabled
+    const stabilityDamping = !assistToggles.enabled
       ? 0
       : rawInput.handbrake || powerSlide > 0 || reverseSpin
         ? 0.08
@@ -580,6 +668,56 @@ export class Vehicle {
       snap.gLat = 0;
     }
     this.currPose = { ...snap };
+  }
+
+  /**
+   * 1.6.1 wheel limit: a wheel may not point further than the tire's peak slip
+   * angle from the line its mount travels along. Only towards straight ahead,
+   * never past it. Counter-steer widens the window so the driver's catch stays
+   * free; the drift hold closes it ahead of a returning slide.
+   */
+  private limitWheelSteer(
+    w: WheelEntry,
+    u: number,
+    v: number,
+    yawRate: number,
+    out: AssistOutput,
+    throttle: number,
+  ): number {
+    const steerAngle = w.steerAngle;
+    if (steerAngle === 0) return 0;
+
+    // Velocity of this wheel's mount in the car frame (x forward, y right).
+    const pointU = u - yawRate * w.localY;
+    const pointV = v + yawRate * w.localX;
+    const speed = Math.hypot(pointU, pointV);
+    // Line of travel. In a slide it points out of the turn; counter-steer then
+    // lies inside its window by geometry alone.
+    const travelAngle = Math.atan2(pointV, pointU);
+
+    let f = Math.max(out.steering, out.counterSteer * out.steering);
+    f *= inverseLerp(STEER_LIMIT_START_SPEED, STEER_LIMIT_FULL_SPEED, speed)
+      * inverseLerp(SIDEWAYS_ANGLE, SIDEWAYS_START_ANGLE, Math.abs(travelAngle));
+    if (f <= 0) return steerAngle;
+
+    // The window closes ahead of a returning slide, and the drift hold closes
+    // it further while the driver keeps the throttle in a slide.
+    let closing = out.counterSteer * Math.max(0, -out.slideRate) * COUNTER_STEER_LEAD;
+    if (out.counterSteer > 0 && out.drift > 0) {
+      const hold = out.driftControl
+        * inverseLerp(LIFT_THROTTLE, CONTROL_THROTTLE, Math.abs(throttle))
+        * out.drift
+        * inverseLerp(0, PEAK_SLIP_ANGLE, out.rearSlideAngle);
+      const slideAhead = out.slideAngle + HOLD_LOOK_AHEAD * Math.max(0, out.slideRate);
+      closing += out.counterSteer * hold * HOLD_GAIN * Math.max(0, HOLD_SLIDE_ANGLE - slideAhead);
+    }
+    closing *= signPos(steerAngle);
+    const widen = out.counterSteer * COUNTER_STEER_WINDOW;
+    const low = travelAngle - PEAK_SLIP_ANGLE - closing - widen;
+    const high = travelAngle + PEAK_SLIP_ANGLE - closing + widen;
+    let limited = clamp(steerAngle, low, high);
+    limited = steerAngle > 0 ? clamp(limited, 0, steerAngle) : clamp(limited, steerAngle, 0);
+    return fade(steerAngle, limited, f);
   }
 
   private ackermann(w: WheelEntry, steer: number, minTurnRadius: number): number {

@@ -65,6 +65,73 @@ body {
   min-width: 0;
 }
 
+.assist-panel {
+  position: absolute;
+  left: 18px;
+  top: 120px;
+  width: 268px;
+  padding: 8px 10px 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(10px);
+  font-size: 11px;
+  z-index: 3;
+}
+
+.assist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.assist-master {
+  font: inherit;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+
+.assist-row,
+.assist-param {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.assist-row input[type='range'],
+.assist-param input[type='range'] {
+  flex: 1;
+  min-width: 48px;
+  accent-color: var(--accent);
+}
+
+.assist-name,
+.assist-param span {
+  width: 54px;
+  flex: 0 0 auto;
+  color: var(--ink);
+}
+
+.assist-panel output {
+  width: 30px;
+  flex: 0 0 auto;
+  text-align: right;
+  font-family: var(--mono);
+  color: var(--dim);
+}
+
 .stage-chip {
   display: flex;
   align-items: center;
@@ -1149,6 +1216,18 @@ kbd {
     min-width: 0;
     padding: 7px 12px;
     gap: 8px;
+  }
+  .assist-panel {
+    left: 10px;
+    top: 150px;
+    width: 232px;
+    padding: 6px 8px;
+    font-size: 10px;
+    opacity: 0.85;
+  }
+  .assist-name,
+  .assist-param span {
+    width: 44px;
   }
   .hud-tacho {
     right: 14px;

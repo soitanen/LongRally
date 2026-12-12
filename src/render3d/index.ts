@@ -109,6 +109,16 @@ export class Renderer {
     this.gravel.reset();
   }
 
+  /** Diagnostic: world/camera info for debugging invisible scenes. */
+  worldInfo(): unknown {
+    return {
+      track: !!this.track,
+      children: this.world ? this.world.children.length : 0,
+      camera: this.camera.position.toArray(),
+      far: this.camera.far,
+    };
+  }
+
   /** Diagnostic: live gravel particle count. */
   get gravelCount(): number {
     return this.gravel.particles.length;
@@ -198,7 +208,7 @@ export class Renderer {
     const cam = scene.camera;
     const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, Math.sin(cam.viewHeading));
     const up = new THREE.Vector3(0, 1, 0);
-    const focus = new THREE.Vector3(cam.x, cam.z, -cam.y);
+    const focus = new THREE.Vector3(cam.x, cam.z, cam.y);
     const pos = focus.clone().addScaledVector(forward, -cam.distance).addScaledVector(up, cam.height);
     this.camera.position.copy(pos);
     const target = focus.clone().addScaledVector(forward, cam.lookAhead).addScaledVector(up, 0.8);
@@ -212,7 +222,10 @@ export class Renderer {
     this.ensureCar(scene.carModel);
     if (this.car) {
       const c = scene.car;
-      this.applyPose(this.car.group, c.x, c.y, c.z, c.heading, c.pitch, c.roll);
+      const carZ = Number.isFinite(c.z)
+        ? c.z
+        : this.track ? terrainHeightAt(this.track, c.x, c.y) : 0;
+      this.applyPose(this.car.group, c.x, c.y, carZ, c.heading, c.pitch, c.roll);
       animateWheels(this.car.wheels, c.steer, Math.hypot(c.vx, c.vy), dt);
     }
 

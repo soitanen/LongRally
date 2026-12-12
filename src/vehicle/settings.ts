@@ -187,6 +187,17 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
   );
 
   const tire = defaultTire();
+  // Slider values from the HUD, when present, override each assist's default
+  // strength. The vehicle model only reads `settings.assists`, so this is the
+  // single place where UI strengths reach the physics.
+  const assistDefaults: AssistSettings = {
+    steering: 1,
+    traction: 0.3,
+    drift: 0.7,
+    // Full ABS: a partially applied ABS leaves brake torque above the tire's
+    // peak, which locks the axle and kills its lateral grip.
+    brakes: 1,
+  };
   const makeAxle = (position: number, driveShare: number, brakeShare: number, handbrakeShare: number): AxleSettings => ({
     position,
     trackWidth,
@@ -256,12 +267,8 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
       speedLimit: 0,
     },
     assists: {
-      steering: 1,
-      traction: 0.3,
-      drift: 0.7,
-      // Full ABS: a partially applied ABS leaves brake torque above the
-      // tire's peak, which locks the axle and kills its lateral grip.
-      brakes: 1,
+      ...assistDefaults,
+      ...((spec as CarSpec & { assistStrengths?: Partial<AssistSettings> }).assistStrengths ?? {}),
     },
   };
 }
