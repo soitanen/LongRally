@@ -62,7 +62,7 @@ export class GravelSystem {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      const ground = groundAt(p.x, -p.z);
+      const ground = groundAt(p.x, p.z);
       if (p.y < ground + 0.02) {
         p.y = ground + 0.02;
         p.vy = Math.abs(p.vy) * 0.25;

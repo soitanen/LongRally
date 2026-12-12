@@ -171,7 +171,7 @@ export class Renderer {
       this.gravel.spawn(
         gx + (Math.random() - 0.5) * 0.15,
         gz + 0.06,
-        -gy + (Math.random() - 0.5) * 0.15,
+        gy + (Math.random() - 0.5) * 0.15,
         backX, up, backY,
         0.05 + Math.random() * 0.08,
         0.6 + Math.random() * 0.9,
@@ -185,16 +185,18 @@ export class Renderer {
   }
 
   private applyPose(group: THREE.Group, x: number, y: number, z: number, heading: number, pitch = 0, roll = 0): void {
-    group.position.set(x, z, -y);
+    // threeZ = gameY (screen-right), so the game's right-handed yaw becomes
+    // a negative rotation around three's Y axis.
+    group.position.set(x, z, y);
     group.rotation.order = 'YXZ';
-    group.rotation.y = heading;
-    group.rotation.x = roll;
+    group.rotation.y = -heading;
+    group.rotation.x = -roll;
     group.rotation.z = pitch;
   }
 
   private updateCamera(scene: RenderScene): void {
     const cam = scene.camera;
-    const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, -Math.sin(cam.viewHeading));
+    const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, Math.sin(cam.viewHeading));
     const up = new THREE.Vector3(0, 1, 0);
     const focus = new THREE.Vector3(cam.x, cam.z, -cam.y);
     const pos = focus.clone().addScaledVector(forward, -cam.distance).addScaledVector(up, cam.height);

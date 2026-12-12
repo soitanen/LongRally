@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Track } from '../track';
 
-/** World (x, height, -y) mapping: game X is forward, game Z is up. */
+/** World (x, height, y) mapping: game X is forward, game Z is up, game Y is screen-right. */
 export function v(x: number, z: number, y: number): THREE.Vector3 {
-  return new THREE.Vector3(x, z, -y);
+  return new THREE.Vector3(x, z, y);
 }
 
 function hash(x: number, y: number): number {
@@ -28,7 +28,7 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
       const h = t.heights[i] ?? 0;
       positions[i * 3] = x;
       positions[i * 3 + 1] = h;
-      positions[i * 3 + 2] = -y;
+      positions[i * 3 + 2] = y;
       const n = hash(x * 0.07, y * 0.07);
       const n2 = hash(x * 0.31, y * 0.31);
       color.setHSL(0.26 + n * 0.03, 0.34 + n2 * 0.12, 0.20 + n * 0.05 + n2 * 0.03);
@@ -45,7 +45,8 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
       const b = a + 1;
       const d = a + cols;
       const e = d + 1;
-      indices.push(a, b, d, b, e, d);
+      // Winding is reversed because threeZ = gameY (not -gameY).
+      indices.push(a, d, b, b, d, e);
     }
   }
 
@@ -70,13 +71,17 @@ export function buildRoadMesh(track: Track): THREE.Mesh {
 
   for (let i = 0; i < n; i++) {
     const s = samples[i];
-    const z = (s.z ?? 0) + 0.045;
     for (let side = 0; side < 2; side++) {
       const sign = side === 0 ? 1 : -1;
       const j = (i * 2 + side) * 3;
-      positions[j] = s.x + s.nx * s.halfWidth * sign;
-      positions[j + 1] = z;
-      positions[j + 2] = -(s.y + s.ny * s.halfWidth * sign);
+      const vx = s.x + s.nx * s.halfWidth * sign;
+      const vy = s.y + s.ny * s.halfWidth * sign;
+      // The road must always sit above the terrain triangle under it, otherwise
+      // terrain pokes through the tarmac at cell corners.
+      const ground = terrainHeightAt(track, vx, vy);
+      positions[j] = vx;
+      positions[j + 1] = Math.max((s.z ?? 0) + 0.045, ground + 0.04);
+      positions[j + 2] = vy;
       if (s.surface === 'tarmac') color.setRGB(0.18, 0.18, 0.19);
       else color.setRGB(0.42 + (i % 3) * 0.02, 0.36, 0.24);
       colors[j] = color.r;
@@ -133,12 +138,12 @@ export function buildTrees(track: Track): THREE.Group {
     const trunkH = r * 1.4;
     const crownH = r * 2.8;
 
-    pos.set(x, h + trunkH * 0.5, -y);
+    pos.set(x, h + trunkH * 0.5, y);
     scale.set(1, trunkH, 1);
     m.compose(pos, q, scale);
     trunks.setMatrixAt(i, m);
 
-    pos.set(x, h + trunkH + crownH * 0.42, -y);
+    pos.set(x, h + trunkH + crownH * 0.42, y);
     scale.set(r * 0.9, crownH, r * 0.9);
     m.compose(pos, q, scale);
     crowns.setMatrixAt(i, m);
@@ -182,10 +187,10 @@ export function buildProps(track: Track): THREE.Group {
       const p = items[i];
       const h = terrainHeightAt(track, p.x, p.y);
       if (kind === 'pole') {
-        pos.set(p.x, h + p.size * 0.5, -p.y);
+        pos.set(p.x, h + p.size * 0.5, p.y);
         scale.set(1, p.size, 1);
       } else {
-        pos.set(p.x, h + p.size * 0.35, -p.y);
+        pos.set(p.x, h + p.size * 0.35, p.y);
         scale.set(p.size, p.size * 0.7, p.size);
       }
       m.compose(pos, q, scale);

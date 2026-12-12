@@ -23,9 +23,9 @@ function mat(color: string, ghost = false): THREE.Material {
   return m;
 }
 
-/** Game local (x forward, y right, z up) -> three local (x, z, -y). */
+/** Game local (x forward, y right, z up) -> three local (x, z, y). */
 function p(v: Vec3): THREE.Vector3 {
-  return new THREE.Vector3(v.x, v.z, -v.y);
+  return new THREE.Vector3(v.x, v.z, v.y);
 }
 
 function boxGeometry(part: Extract<ModelPart, { type: 'box' }>): THREE.BufferGeometry {
@@ -62,7 +62,7 @@ function wedgeGeometry(part: Extract<ModelPart, { type: 'wedge' }>): THREE.Buffe
     for (let i = 1; i < f.length - 1; i++) {
       for (const idx of [f[0], f[i], f[i + 1]]) {
         const c = corners[idx];
-        positions.push(c.x, c.z, -c.y);
+        positions.push(c.x, c.z, c.y);
       }
     }
   }
@@ -83,7 +83,7 @@ function cylinderGeometry(part: Extract<ModelPart, { type: 'cylinder' }>): { geo
 function polyGeometry(points: Vec3[]): THREE.BufferGeometry {
   const positions: number[] = [];
   for (let i = 1; i < points.length - 1; i++) {
-    for (const pt of [points[0], points[i], points[i + 1]]) positions.push(pt.x, pt.z, -pt.y);
+    for (const pt of [points[0], points[i], points[i + 1]]) positions.push(pt.x, pt.z, pt.y);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -102,17 +102,17 @@ export function buildCarMesh(model: CarModel | undefined, ghost = false, colorOv
     if (part.type === 'box') {
       const mesh = new THREE.Mesh(boxGeometry(part), mat(color, ghost));
       // box.center.z is the bottom face, matching the model spec.
-      mesh.position.set(part.center.x, part.center.z + part.size.z / 2, -part.center.y);
+      mesh.position.set(part.center.x, part.center.z + part.size.z / 2, part.center.y);
       group.add(mesh);
     } else if (part.type === 'wedge') {
       const mesh = new THREE.Mesh(wedgeGeometry(part), mat(color, ghost));
-      mesh.position.set(part.center.x, part.center.z, -part.center.y);
+      mesh.position.set(part.center.x, part.center.z, part.center.y);
       group.add(mesh);
     } else if (part.type === 'cylinder') {
       const { geo, rotation } = cylinderGeometry(part);
       const mesh = new THREE.Mesh(geo, mat(color, ghost));
       mesh.rotation.copy(rotation);
-      mesh.position.set(part.center.x, part.center.z, -part.center.y);
+      mesh.position.set(part.center.x, part.center.z, part.center.y);
       group.add(mesh);
     } else if (part.type === 'quad' || part.type === 'tri') {
       const mesh = new THREE.Mesh(polyGeometry(part.points as Vec3[]), mat(color, ghost));
@@ -140,13 +140,15 @@ export function buildCarMesh(model: CarModel | undefined, ghost = false, colorOv
   const segments = mw?.segments ?? 10;
   const wheelColor = colorOf(mw?.color ?? 'wheel', '#23282b');
   const wheelGeo = new THREE.CylinderGeometry(radius, radius, width, segments);
+  // Bake the axle into the geometry (Z = across the car), so spinning the mesh
+  // about Z rotates around the transverse axle, not the vertical axis.
+  wheelGeo.rotateX(Math.PI / 2);
 
   for (const [axleX, steer] of [[frontX, true], [rearX, false]] as [number, boolean][]) {
     for (const side of [-1, 1]) {
       const pivot = new THREE.Group();
-      pivot.position.set(axleX, radius, -side * yOff);
+      pivot.position.set(axleX, radius, side * yOff);
       const mesh = new THREE.Mesh(wheelGeo, mat(wheelColor, ghost));
-      mesh.rotation.x = Math.PI / 2;
       pivot.add(mesh);
       group.add(pivot);
       wheels.push({ mesh: pivot, steer, radius });
@@ -158,7 +160,7 @@ export function buildCarMesh(model: CarModel | undefined, ghost = false, colorOv
 
 export function animateWheels(wheels: CarMesh['wheels'], steer: number, speed: number, dt: number): void {
   for (const w of wheels) {
-    w.mesh.rotation.y = w.steer ? steer * 0.6 : 0;
+    w.mesh.rotation.y = w.steer ? -steer * 0.6 : 0;
     const child = w.mesh.children[0] as THREE.Mesh;
     if (child) child.rotation.z -= (speed * dt) / Math.max(0.05, w.radius);
   }
