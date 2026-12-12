@@ -931,25 +931,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       // by only two points must still follow the hills in between.
       if (d < flattenRadius) z = base - 0.25;
 
-      // Apply editor paint points (world metres).
-      if (paint.length) {
-        let delta = 0;
-        let wsum = 0;
-        for (let k = 0; k < paint.length; k++) {
-          const p = paint[k];
-          const dxp = x - p.x;
-          const dyp = y - p.y;
-          const rr = p.r;
-          const d2 = dxp * dxp + dyp * dyp;
-          if (d2 > rr * rr) continue;
-          const w = 1 - Math.sqrt(d2) / Math.max(1, rr);
-          delta += p.z * w;
-          wsum += w;
-        }
-        // Brush strokes accumulate: repeated clicks keep raising/lowering the
-        // terrain instead of averaging into the previous stroke.
-        if (wsum > 0) z += delta;
-      }
+      // Legacy brush points are ignored: relief is edited by DEM nodes only.
       heights[idx] = z;
     }
   }

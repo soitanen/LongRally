@@ -964,7 +964,6 @@ function drawScene(): void {
   c.restore();
 
   drawReliefOverlay();
-  drawTerrainPaint();
   drawRawDem();
   drawAreas();
   drawProps();
