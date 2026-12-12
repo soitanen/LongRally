@@ -93,6 +93,21 @@ body {
   color: var(--muted);
 }
 
+.assist-state {
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.assist-state.on {
+  color: #b7f0b7;
+  background: rgba(90, 190, 90, 0.22);
+}
+
 .assist-master {
   font: inherit;
   letter-spacing: 0.04em;

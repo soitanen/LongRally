@@ -114,6 +114,7 @@ export class Hud {
       gripAlt: document.getElementById('grip-alt') as HTMLElement,
       gripSurface: byId('grip-surface'),
       assistMaster: byId('assist-master'),
+      assistState: byId('assist-state'),
       assistOnSteering: byId('assist-on-steering'),
       assistOnTraction: byId('assist-on-traction'),
       assistOnDrift: byId('assist-on-drift'),
@@ -166,7 +167,12 @@ export class Hud {
 
   /** Apply a config coming from debug hooks and keep the sliders in sync. */
   applyAssistConfig(config: Partial<AssistConfigView>): void {
-    if (config.enabled !== undefined) this.assistEnabled = config.enabled;
+    if (config.enabled !== undefined) {
+      this.assistEnabled = config.enabled;
+      for (const el of [
+        this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
+      ]) (el as HTMLInputElement).checked = config.enabled;
+    }
     const setCheck = (el: HTMLElement, value: boolean | undefined) => {
       if (value !== undefined) (el as HTMLInputElement).checked = value;
     };
@@ -196,16 +202,28 @@ export class Hud {
     (this.els.assistOutReach as HTMLOutputElement).textContent = Number((this.els.assistReach as HTMLInputElement).value).toFixed(2);
     (this.els.assistOutSlip as HTMLOutputElement).textContent = Number((this.els.assistSlip as HTMLInputElement).value).toFixed(2);
     this.els.assistMaster.textContent = this.assistEnabled ? 'ВЫКЛЮЧИТЬ ВСЕ' : 'ВКЛЮЧИТЬ ВСЕ';
+    this.els.assistState.textContent = this.assistEnabled ? 'ВКЛ' : 'ВЫКЛ';
+    this.els.assistState.className = this.assistEnabled ? 'assist-state on' : 'assist-state';
     this.hud.dispatchEvent(new CustomEvent('assistconfig', { detail: this.getAssistConfig() }));
   }
 
   private bindAssists(): void {
+    const toggles = [
+      this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
+    ];
     this.els.assistMaster.addEventListener('click', () => {
-      this.assistEnabled = !this.assistEnabled;
+      const enabled = !this.assistEnabled;
+      for (const el of toggles) (el as HTMLInputElement).checked = enabled;
+      this.assistEnabled = enabled;
       this.emitAssistConfig();
     });
+    for (const el of toggles) {
+      el.addEventListener('input', () => {
+        this.assistEnabled = toggles.some((t) => (t as HTMLInputElement).checked);
+        this.emitAssistConfig();
+      });
+    }
     for (const el of [
-      this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
       this.els.assistValSteering, this.els.assistValTraction, this.els.assistValDrift, this.els.assistValBrakes,
       this.els.assistReach, this.els.assistSlip,
     ]) {

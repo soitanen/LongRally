@@ -39,29 +39,29 @@
 
       <div class="assist-panel" id="assist-panel">
         <div class="assist-head">
-          <span>Ассистенты</span>
-          <button class="assist-master" type="button" id="assist-master">ВСЕ ВЫКЛ</button>
+          <span>Ассистенты <b class="assist-state" id="assist-state">ВЫКЛ</b></span>
+          <button class="assist-master" type="button" id="assist-master">ВКЛЮЧИТЬ ВСЕ</button>
         </div>
         <label class="assist-row">
-          <input type="checkbox" id="assist-on-steering" checked />
+          <input type="checkbox" id="assist-on-steering" />
           <span class="assist-name">Руль</span>
           <input type="range" id="assist-val-steering" min="0" max="1" step="0.05" value="1" />
           <output id="assist-out-steering">1.00</output>
         </label>
         <label class="assist-row">
-          <input type="checkbox" id="assist-on-traction" checked />
+          <input type="checkbox" id="assist-on-traction" />
           <span class="assist-name">Тяга</span>
           <input type="range" id="assist-val-traction" min="0" max="1" step="0.05" value="0.3" />
           <output id="assist-out-traction">0.30</output>
         </label>
         <label class="assist-row">
-          <input type="checkbox" id="assist-on-drift" checked />
+          <input type="checkbox" id="assist-on-drift" />
           <span class="assist-name">Дрейф</span>
           <input type="range" id="assist-val-drift" min="0" max="1" step="0.05" value="0.7" />
           <output id="assist-out-drift">0.70</output>
         </label>
         <label class="assist-row">
-          <input type="checkbox" id="assist-on-brakes" checked />
+          <input type="checkbox" id="assist-on-brakes" />
           <span class="assist-name">ABS</span>
           <input type="range" id="assist-val-brakes" min="0" max="1" step="0.05" value="1" />
           <output id="assist-out-brakes">1.00</output>
@@ -141,3 +141,4 @@
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
+
