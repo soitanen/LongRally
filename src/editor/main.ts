@@ -5,7 +5,6 @@ import {
   buildCustomRaw,
   extractNotes,
   generateCustomTrack,
-  sanitizeDemGrid,
   terrainHeightAt,
   type CustomTrackPoint,
   type RawTrack,
@@ -416,7 +415,7 @@ async function pullDemHeights(): Promise<void> {
       const h = gridHeights[i];
       if (Number.isFinite(h as number)) cells.push([gridCells[i][0], gridCells[i][1], Number(h)]);
     }
-    state.terrainDem = sanitizeDemGrid({ x0:minX, y0:minY, cell:cellPx, cols, rows, cells });
+    state.terrainDem = { x0:minX, y0:minY, cell:cellPx, cols, rows, cells };
     // A spike can also land directly on a road point; snap such points to the
     // (already filtered) grid beneath them.
     const dem = state.terrainDem;
@@ -709,7 +708,7 @@ function editorDemValues(dem: TerrainDemGrid): number[] {
 function drawReliefOverlay(): void {
   const show = (document.getElementById('show-relief') as HTMLInputElement | null)?.checked;
   if (!show) return;
-  const dem = state.terrainDem ? sanitizeDemGrid(state.terrainDem) : null;
+  const dem = state.terrainDem;
   const c = ctx!;
   if (dem && editorDemValues(dem).length) {
     let minZ=Infinity,maxZ=-Infinity;

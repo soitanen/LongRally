@@ -840,7 +840,8 @@ export function sanitizeDemGrid(grid: DemGrid): DemGrid {
 }
 
 function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = [], dem?: DemGrid): Terrain {
-  dem = dem ? sanitizeDemGrid(dem) : undefined;
+  // No median filtering and no smoothing: the editor and the game both use the
+  // exact heights the author sees. Bad DEM pixels are corrected by hand.
   const cell = 10; // metres (good balance for ~7km stage)
   const margin = 80;
   const x0 = Math.floor((raw.bbox.x0 - margin) / cell) * cell;
@@ -944,21 +945,6 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       }
       heights[idx] = z;
     }
-  }
-
-  // Smooth a bit (keeps road corridor stable because it's already flat).
-  const out = new Float32Array(heights);
-  for (let pass = 0; pass < 2; pass++) {
-    for (let r = 1; r < rows - 1; r++) {
-      for (let c = 1; c < cols - 1; c++) {
-        const i = r * cols + c;
-        // don't over-smooth very near road
-        if (dist[i] < 6) { out[i] = heights[i]; continue; }
-        out[i] = (heights[i] * 2 + heights[i - 1] + heights[i + 1] + heights[i - cols] + heights[i + cols]) / 6;
-      }
-    }
-    out[0]=heights[0];
-    heights.set(out);
   }
 
   // Manually refined nodes are applied last so they keep their exact height.
