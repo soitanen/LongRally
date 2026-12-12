@@ -1090,6 +1090,13 @@ function generateProps(raw: RawTrack, seed: number): Prop[] {
   return props;
 }
 
+/** Put the road surface on top of the final terrain (also for generated tracks). */
+function layRoadOnTerrain(samples: TrackSample[], terrain: Terrain): void {
+  for (const sample of samples) {
+    sample.z = terrainHeightAt(terrain, sample.x, sample.y) + 0.06;
+  }
+}
+
 export function generateTrack(seed: number): Track {
   let raw: RawTrack | null = null;
   let usedSeed = seed;
@@ -1112,6 +1119,7 @@ export function generateTrack(seed: number): Track {
   const name = `${pick(rng, NAME_A)} ${pick(rng, NAME_B)}`;
   const length = raw.length;
   const terrain = buildTerrain(raw, usedSeed);
+  layRoadOnTerrain(raw.samples, terrain);
 
   return {
     seed: seed >>> 0,
@@ -1173,12 +1181,7 @@ export function generateCustomTrack(
     extra: (input.terrainDem.extra ?? []).map(([x, y, h]) => [x * input.scale, y * input.scale, h] as [number, number, number]),
   } : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
-  // The road is a surface laid on top of the relief: after the terrain (and the
-  // editor brush) is final, lift every road sample onto it. This also makes a
-  // long two-point straight follow the terrain between the points.
-  for (const sample of raw.samples) {
-    sample.z = terrainHeightAt(terrain, sample.x, sample.y) + 0.06;
-  }
+  layRoadOnTerrain(raw.samples, terrain);
 
   return {
     seed,
