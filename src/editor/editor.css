@@ -256,6 +256,19 @@ button:disabled {
   color: #94a08d;
 }
 
+.terrain-tip {
+  position: absolute;
+  z-index: 6;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: rgba(10, 14, 8, 0.9);
+  border: 1px solid rgba(255, 200, 100, 0.5);
+  color: #ffe0a0;
+  font: bold 12px monospace;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 #prop-panel.inactive {
   opacity: 0.45;
 }

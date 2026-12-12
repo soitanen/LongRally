@@ -740,8 +740,13 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 
 
-interface DemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number]>; }
-const demCellCache = new WeakMap<DemGrid, Map<number, number>>();
+interface DemGrid {
+  x0:number; y0:number; cell:number; cols:number; rows:number;
+  heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number]>;
+  /** Incremented by the editor when node heights change, to invalidate caches. */
+  version?: number;
+}
+const demCellCache = new WeakMap<DemGrid, { version: number; map: Map<number, number> }>();
 
 function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   const fx = (x - grid.x0) / grid.cell;
@@ -752,12 +757,14 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   const cc0 = clamp(c0, 0, grid.cols - 1), rr0 = clamp(r0, 0, grid.rows - 1);
 
   if (grid.cells) {
-    let map = demCellCache.get(grid);
-    if (!map) {
-      map = new Map();
+    let cached = demCellCache.get(grid);
+    if (!cached || cached.version !== (grid.version ?? 0)) {
+      const map = new Map<number, number>();
       for (const [c, r, h] of grid.cells) map.set(r * grid.cols + c, h);
-      demCellCache.set(grid, map);
+      cached = { version: grid.version ?? 0, map };
+      demCellCache.set(grid, cached);
     }
+    const map = cached.map;
     const i00 = map.get(rr0 * grid.cols + cc0);
     const i10 = map.get(rr0 * grid.cols + c1);
     const i01 = map.get(r1 * grid.cols + cc0);

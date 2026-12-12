@@ -35,6 +35,8 @@ export interface TerrainDemGrid {
   cells?: Array<[number, number, number]>;
   /** Manually refined nodes: [editor x, editor y, height in metres]. */
   extra?: Array<[number, number, number]>;
+  /** Bumped when the editor changes a node so terrain caches invalidate. */
+  version?: number;
 }
 
 /** Object placed by hand in the editor. Coordinates are editor pixels. */

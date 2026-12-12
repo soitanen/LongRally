@@ -255,6 +255,8 @@ function setView(mode: '2d' | '3d'): void {
   byId('view-3d').classList.toggle('active', mode === '3d');
   if (mode === '3d') {
     if (model3dDirty && preview) rebuildEditorModel();
+    const rawDem = document.getElementById('show-raw-dem') as HTMLInputElement | null;
+    renderer3d?.setGridVisible(state.tool === 'terrain' || Boolean(rawDem?.checked));
     if (!lookDrag) {
       const first = state.points[0];
       if (first) {
@@ -635,24 +637,30 @@ function reliefColor(z:number, minZ:number, maxZ:number): string {
   return `rgba(${r},${g},${b},0.42)`;
 }
 
-const editorDemCache = new WeakMap<TerrainDemGrid, Map<number, number>>();
+const editorDemCache = new WeakMap<TerrainDemGrid, { version: number; map: Map<number, number> }>();
 function editorDemHeight(dem: TerrainDemGrid, c: number, r: number): number | null {
   if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) return null;
   if (dem.heights) {
     const h = dem.heights[r * dem.cols + c];
     return Number.isFinite(h) ? Number(h) : null;
   }
-  let map = editorDemCache.get(dem);
-  if (!map) {
-    map = new Map();
+  let cached = editorDemCache.get(dem);
+  if (!cached || cached.version !== (dem.version ?? 0)) {
+    const map = new Map<number, number>();
     for (const [cc, rr, h] of dem.cells ?? []) map.set(rr * dem.cols + cc, h);
-    editorDemCache.set(dem, map);
+    cached = { version: dem.version ?? 0, map };
+    editorDemCache.set(dem, cached);
   }
-  const h = map.get(r * dem.cols + c);
+  const h = cached.map.get(r * dem.cols + c);
   return h === undefined ? null : h;
 }
+function bumpDemVersion(dem: TerrainDemGrid): void {
+  dem.version = (dem.version ?? 0) + 1;
+}
+
 function setEditorDemHeight(dem: TerrainDemGrid, c: number, r: number, h: number): void {
   if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) return;
+  bumpDemVersion(dem);
   if (dem.heights) {
     dem.heights[r * dem.cols + c] = h;
     return;
@@ -672,6 +680,7 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   if (drag.extra !== undefined && state.terrainDem.extra?.[drag.extra]) {
     const node = state.terrainDem.extra[drag.extra];
     node[2] -= dy * metresPerScreenPx;
+    bumpDemVersion(state.terrainDem);
   } else {
     const h = editorDemHeight(state.terrainDem, drag.c, drag.r);
     if (h === null) return;
@@ -1340,13 +1349,15 @@ function setTool(tool: Tool): void {
   const sel = document.getElementById('tool-select'); if (sel) sel.classList.toggle('active', tool === 'select');
   byId('tool-trace').classList.toggle('active', tool === 'trace');
   byId('tool-calibrate').classList.toggle('active', tool === 'calibrate');
-  const th = document.getElementById('tool-height'); if (th) th.classList.toggle('active', tool === 'height');
   const tt = document.getElementById('tool-terrain'); if (tt) tt.classList.toggle('active', tool === 'terrain');
   for (const id of ['tool-house', 'tool-spectator', 'tool-car', 'tool-forest', 'tool-field']) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('active', el.id === `tool-${tool}`);
   }
   canvas.classList.toggle('calibrating', tool === 'calibrate');
+  const rawDem = document.getElementById('show-raw-dem') as HTMLInputElement | null;
+  renderer3d?.setGridVisible(tool === 'terrain' || Boolean(rawDem?.checked));
+  if (tool === 'terrain' && model3dDirty && preview) rebuildEditorModel();
   updateHint();
 }
 
@@ -1381,6 +1392,33 @@ function updateCursor(): void {
 }
 
 /* ---------- pointer / keyboard ---------- */
+
+function updateTerrainTip(clientX: number, clientY: number, nx: number, ny: number): void {
+  const tip = document.getElementById('terrain-tip');
+  if (!tip) return;
+  if (state.tool !== 'terrain' || !state.terrainDem) {
+    tip.classList.add('hidden');
+    return;
+  }
+  const hit = renderer3d?.pickGround(nx, ny);
+  if (!hit) { tip.classList.add('hidden'); return; }
+  const scale = Math.max(0.001, state.scale);
+  const px = hit.x / scale;
+  const py = hit.y / scale;
+  const extraIndex = nearestExtraNode(px, py, 12 / scale);
+  let height: number | null = null;
+  if (extraIndex !== null) height = state.terrainDem.extra?.[extraIndex][2] ?? null;
+  else {
+    const node = nearestDemNode(px, py);
+    if (node) height = editorDemHeight(state.terrainDem, node.c, node.r);
+  }
+  if (height === null) { tip.classList.add('hidden'); return; }
+  tip.textContent = `${height.toFixed(2)} м`;
+  const rect = byId('stage').getBoundingClientRect();
+  tip.style.left = `${clientX - rect.left + 12}px`;
+  tip.style.top = `${clientY - rect.top - 18}px`;
+  tip.classList.remove('hidden');
+}
 
 function bindUi(): void {
   byId('btn-image').addEventListener('click', () => fileInput.click());
@@ -1590,7 +1628,14 @@ function bindUi(): void {
     if (state.tool === 'house' || state.tool === 'spectator' || state.tool === 'car') placeProp(px, py, state.tool);
     else addAreaPoint(px, py);
   });
+  canvas3d.addEventListener('pointerleave', () => {
+    document.getElementById('terrain-tip')?.classList.add('hidden');
+  });
   canvas3d.addEventListener('pointermove', (event) => {
+    const rect = canvas3d.getBoundingClientRect();
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+    updateTerrainTip(event.clientX, event.clientY, nx, ny);
     if (terrainDrag) {
       moveTerrainNode(event.clientY, state.scale * 0.5);
       return;
@@ -2030,15 +2075,8 @@ function onKeyDown(event: KeyboardEvent): void {
     setTool('trace');
     return;
   }
-  if (event.code === 'Digit3') {
-    setTool('height');
-  }
   if (event.code === 'Digit4') {
     setTool('terrain');
-  }
-  if (event.code === 'KeyZ') {
-    setTool('height');
-    return;
   }
   if (event.code === 'Digit5') {
     setTool('calibrate');
