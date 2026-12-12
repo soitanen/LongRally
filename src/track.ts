@@ -1087,6 +1087,50 @@ function layRoadOnTerrain(samples: TrackSample[], terrain: Terrain): void {
   }
 }
 
+/** Village houses, spectators and parked cars along generated stages. */
+function generateSceneryProps(raw: RawTrack, seed: number): Prop[] {
+  const rng = makeRng((seed ^ 0x7a11c0de) >>> 0);
+  const props: Prop[] = [];
+  const place = (s: number, offset: number, kind: Prop['kind'], size: number, facing: 'road' | 'along') => {
+    if (raw.length < 30) return;
+    const ss = clamp(s, 10, raw.length - 10);
+    const sm = raw.samples[clamp(Math.round(ss / SAMPLE_STEP), 0, raw.samples.length - 1)];
+    const side = rng() < 0.5 ? -1 : 1;
+    const x = sm.x + sm.nx * offset * side;
+    const y = sm.y + sm.ny * offset * side;
+    const heading = facing === 'road'
+      ? Math.atan2(sm.y - y, sm.x - x)
+      : Math.atan2(sm.dirY, sm.dirX) + (rng() < 0.5 ? 0 : Math.PI);
+    props.push({ x, y, s: ss, kind, size, seed: rng(), heading });
+  };
+
+  const houses = clamp(Math.round(raw.length / 650), 2, 14);
+  for (let i = 0; i < houses; i++) {
+    place(randRange(rng, 20, raw.length - 20), randRange(rng, 18, 55), 'house', randRange(rng, 0.8, 1.3), 'road');
+  }
+
+  const crowds = clamp(Math.round(raw.length / 180), 3, 24);
+  for (let i = 0; i < crowds; i++) {
+    const anchor = randRange(rng, 20, raw.length - 20);
+    const count = 2 + Math.floor(rng() * 7);
+    for (let j = 0; j < count; j++) {
+      place(anchor + randRange(rng, -6, 6), randRange(rng, 5, 13), 'spectator', randRange(rng, 0.8, 1.15), 'road');
+    }
+  }
+
+  const parked = clamp(Math.round(raw.length / 800), 2, 10);
+  for (let i = 0; i < parked; i++) {
+    place(randRange(rng, 20, raw.length - 20), randRange(rng, baseHalfWidth(raw) + 3, baseHalfWidth(raw) + 10), 'car', 1, 'along');
+  }
+
+  return props;
+}
+
+function baseHalfWidth(raw: RawTrack): number {
+  const sm = raw.samples[Math.floor(raw.samples.length / 2)];
+  return sm?.halfWidth ?? 4;
+}
+
 export function generateTrack(seed: number): Track {
   let raw: RawTrack | null = null;
   let usedSeed = seed;
@@ -1121,7 +1165,7 @@ export function generateTrack(seed: number): Track {
     notes: extractNotes(raw.samples),
     checkpoints: [length / 3, (length * 2) / 3],
     surfaceRuns: raw.surfaceRuns,
-    props: generateProps(raw, usedSeed),
+    props: [...generateProps(raw, usedSeed), ...generateSceneryProps(raw, usedSeed)],
     trees,
     treeGrid: buildTreeGrid(trees, treeCell),
     treeCell,
