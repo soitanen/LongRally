@@ -749,7 +749,42 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number {
   const i11 = grid.heights[r1*grid.cols+c1] ?? 0;
   const a = i00 + (i10-i00)*tx; const b = i01 + (i11-i01)*tx; return a + (b-a)*ty;
 }
+/**
+ * Terrarium tiles occasionally contain single bad pixels (voids / spot values)
+ * hundreds of metres away from their neighbours. Replace such outliers with
+ * the median of the surrounding 3x3 cells before the heightmap is built.
+ */
+export function sanitizeDemGrid(grid: DemGrid): DemGrid {
+  const { cols, rows } = grid;
+  const out = Array.from(grid.heights);
+  const limit = Math.max(20, grid.cell * 0.5);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const h = out[i];
+      if (!Number.isFinite(h)) { out[i] = 0; continue; }
+      const neighbours: number[] = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const rr = r + dr;
+          const cc = c + dc;
+          if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+          const v = out[rr * cols + cc];
+          if (Number.isFinite(v)) neighbours.push(v);
+        }
+      }
+      if (neighbours.length < 3) continue;
+      neighbours.sort((a, b) => a - b);
+      const median = neighbours[neighbours.length >> 1];
+      if (Math.abs(h - median) > limit) out[i] = median;
+    }
+  }
+  return { ...grid, heights: out };
+}
+
 function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = [], dem?: DemGrid): Terrain {
+  dem = dem ? sanitizeDemGrid(dem) : undefined;
   const cell = 10; // metres (good balance for ~7km stage)
   const margin = 80;
   const x0 = Math.floor((raw.bbox.x0 - margin) / cell) * cell;

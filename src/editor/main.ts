@@ -4,6 +4,7 @@ import { clamp } from '../math';
 import {
   buildCustomRaw,
   extractNotes,
+  sanitizeDemGrid,
   type CustomTrackPoint,
   type RawTrack,
   type SurfaceKind,
@@ -254,7 +255,19 @@ async function pullDemHeights(): Promise<void> {
     const gridPts: Array<{lat:number;lon:number}> = [];
     for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) gridPts.push(imagePointToLatLon(state.geo!, minX + c*cellPx, minY + r*cellPx));
     const gridHeights = await sampleDemHeights(gridPts, 14, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
-    state.terrainDem = { x0:minX, y0:minY, cell:cellPx, cols, rows, heights: gridHeights.map(v => Number.isFinite(v as number) ? Number(v) : 0) };
+    state.terrainDem = sanitizeDemGrid({ x0:minX, y0:minY, cell:cellPx, cols, rows, heights: gridHeights.map(v => Number.isFinite(v as number) ? Number(v) : 0) });
+    // A spike can also land directly on a road point; snap such points to the
+    // (already filtered) grid beneath them.
+    const dem = state.terrainDem;
+    const pointLimit = Math.max(20, cellPx * 0.5);
+    for (const pt of state.points) {
+      const c = Math.round((pt.x - dem.x0) / dem.cell);
+      const r = Math.round((pt.y - dem.y0) / dem.cell);
+      if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) continue;
+      const h = Number(dem.heights[r * dem.cols + c]);
+      const pz = pt.z ?? 0;
+      if (Number.isFinite(h) && Math.abs(pz - h) > pointLimit) pt.z = h;
+    }
     state.dirty = true;
     refreshPreview();
     if (status) status.textContent = `DEM: ok (${ok}/${state.points.length})`;
@@ -463,7 +476,7 @@ function reliefColor(z:number, minZ:number, maxZ:number): string {
 function drawReliefOverlay(): void {
   const show = (document.getElementById('show-relief') as HTMLInputElement | null)?.checked;
   if (!show) return;
-  const dem = state.terrainDem;
+  const dem = state.terrainDem ? sanitizeDemGrid(state.terrainDem) : null;
   const c = ctx!;
   if (dem && dem.heights && dem.heights.length) {
     let minZ=Infinity,maxZ=-Infinity;
