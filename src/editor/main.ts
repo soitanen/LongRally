@@ -262,7 +262,7 @@ function setView(mode: '2d' | '3d'): void {
         // Put the camera above the actual terrain, not at absolute y=0:
         // DEM stages can sit at 150+ metres elevation.
         const elevation = editorTrack
-          ? terrainHeightAt(editorTrack, freeCam.x, freeCam.z)
+          ? terrainHeightAt(editorTrack.terrain, freeCam.x, freeCam.z)
           : Number.isFinite(first.z) ? Number(first.z) : 0;
         freeCam.y = elevation + 30;
         freeCam.yaw = 0;
