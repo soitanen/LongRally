@@ -127,6 +127,22 @@ export function buildCarMesh(model: CarModel | undefined, ghost = false, colorOv
     } else if (part.type === 'quad' || part.type === 'tri') {
       const mesh = new THREE.Mesh(polyGeometry(part.points as Vec3[]), mat(color, ghost, offset));
       group.add(mesh);
+    } else if (part.type === 'mesh') {
+      const positions: number[] = [];
+      for (const tri of part.triangles) {
+        for (const idx of tri) {
+          const v = part.vertices[idx];
+          if (!v) continue;
+          positions.push(v.x, v.z, v.y);
+        }
+      }
+      if (positions.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, mat(color, ghost, offset));
+        group.add(mesh);
+      }
     }
   };
 

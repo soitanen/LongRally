@@ -42,7 +42,10 @@ export type ModelPart =
   | { name?: string; type: 'cylinder'; center: Vec3; radius: number; length: number; axis?: 'x'|'y'|'z'; segments?: number; color?: string }
   | { name?: string; type: 'wedge'; center: Vec3; size: Vec3; taper: { axis: 'x'|'y'; side: 'top'|'bottom'|'left'|'right'|'front'|'rear'; amount: number }; color?: string; topColor?: string }
   | { name?: string; type: 'quad'; points: [Vec3,Vec3,Vec3,Vec3]; color?: string; doubleSided?: boolean }
-  | { name?: string; type: 'tri'; points: [Vec3,Vec3,Vec3]; color?: string; doubleSided?: boolean };
+  | { name?: string; type: 'tri'; points: [Vec3,Vec3,Vec3]; color?: string; doubleSided?: boolean }
+  // Arbitrary indexed triangle mesh, one material/color per part. This keeps
+  // detailed low-poly shapes to a single draw call instead of one mesh per tri.
+  | { name?: string; type: 'mesh'; vertices: Vec3[]; triangles: [number,number,number][]; color?: string };
 
 function isNum(v: unknown): v is number { return typeof v === 'number' && Number.isFinite(v); }
 function vec3(v: any, fb: Vec3): Vec3 {
@@ -66,6 +69,19 @@ export function normalizeCarModel(raw: any): CarModel | null {
         parts.push({ name:p.name, type:'quad', points: p.points.map((q:any)=>vec3(q,{x:0,y:0,z:0})) as [Vec3,Vec3,Vec3,Vec3], color:p.color, doubleSided: !!p.doubleSided });
       } else if (p.type === 'tri' && Array.isArray(p.points) && p.points.length === 3) {
         parts.push({ name:p.name, type:'tri', points: p.points.map((q:any)=>vec3(q,{x:0,y:0,z:0})) as [Vec3,Vec3,Vec3], color:p.color, doubleSided: !!p.doubleSided });
+      } else if (p.type === 'mesh' && Array.isArray(p.vertices) && Array.isArray(p.triangles)) {
+        const vertices = p.vertices.map((q:any)=>vec3(q,{x:0,y:0,z:0}));
+        const triangles: [number,number,number][] = [];
+        if (vertices.length > 0) {
+          for (const t of p.triangles) {
+            if (!Array.isArray(t) || t.length < 3) continue;
+            const a = Math.floor(Number(t[0])), b = Math.floor(Number(t[1])), c = Math.floor(Number(t[2]));
+            if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) continue;
+            if (a < 0 || b < 0 || c < 0 || a >= vertices.length || b >= vertices.length || c >= vertices.length) continue;
+            triangles.push([a, b, c]);
+          }
+        }
+        if (triangles.length > 0) parts.push({ name: p.name, type: 'mesh', vertices, triangles, color: p.color });
       }
     }
     m.parts = parts;
