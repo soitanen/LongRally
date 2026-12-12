@@ -228,6 +228,13 @@ function bodyColor(x, y, z, nx, ny, nz) {
   if (x > 0.08 && x < 0.98 && z > 0.95 && z < 1.33 && ay < 0.68) return 'glass';
   // rear hatch glass: rear/up-facing panel between spoiler and hatch panel
   if (x > -1.76 && x < -0.95 && z > 0.87 && z < 1.34 && ay < 0.58 && nx < -0.20) return 'glassRear';
+  // side windows, painted directly on the shell (no overlay geometry)
+  if (z > 0.86 && z < 1.33 && ay > 0.50 && Math.abs(ny) > 0.30) {
+    const aEdge = 0.62 - (z - 0.86) * (0.62 - 0.10) / (1.33 - 0.86);
+    if (x < aEdge && x > -0.24) return 'glass';
+    if (x > -0.84 && x < -0.38) return 'glass';
+    if (x > -1.10 && x < -0.95) return 'glassRear';
+  }
   // front lower air intake
   if (x > 1.60 && z > 0.20 && z < 0.37 && ay < 0.46 && nx > 0.15) return 'trim';
   // underbody / sills
@@ -252,37 +259,6 @@ function quad(name, color, p0, p1, p2, p3) {
 }
 function tri(name, color, p0, p1, p2) {
   parts.push({ name, type: 'tri', points: [p0, p1, p2].map((p) => ({ x: p[0], y: p[1], z: p[2] })), color, doubleSided: true });
-}
-// Black window pillars and rubber seals. These overlay the simplified shell so
-// the glass/body boundary stays clean.
-for (const s of [-1, 1]) {
-  const suf = s < 0 ? 'l' : 'r';
-  // A-pillar
-  quad(`a-pillar-${suf}`, 'trim',
-    [0.66, s * 0.822, 0.855], [0.58, s * 0.822, 0.855],
-    [0.06, s * 0.672, 1.352], [0.14, s * 0.672, 1.352]);
-  // B-pillar
-  quad(`b-pillar-${suf}`, 'trim',
-    [-0.27, s * 0.817, 0.855], [-0.33, s * 0.817, 0.855],
-    [-0.33, s * 0.667, 1.352], [-0.27, s * 0.667, 1.352]);
-  // C-pillar
-  quad(`c-pillar-${suf}`, 'trim',
-    [-0.84, s * 0.800, 0.855], [-0.92, s * 0.800, 0.855],
-    [-0.92, s * 0.660, 1.352], [-0.84, s * 0.660, 1.352]);
-  // beltline rubber seal
-  quad(`belt-seal-${suf}`, 'trim',
-    [0.66, s * 0.824, 0.850], [-0.96, s * 0.802, 0.850],
-    [-0.96, s * 0.802, 0.878], [0.66, s * 0.824, 0.878]);
-  // side glass overlays, slightly proud of the shell
-  quad(`door-glass-front-${suf}`, 'glass',
-    [0.65, s * 0.820, 0.862], [-0.27, s * 0.820, 0.862],
-    [-0.27, s * 0.670, 1.320], [0.11, s * 0.670, 1.320]);
-  quad(`door-glass-rear-${suf}`, 'glass',
-    [-0.33, s * 0.820, 0.862], [-0.86, s * 0.820, 0.862],
-    [-0.90, s * 0.670, 1.320], [-0.33, s * 0.670, 1.320]);
-  tri(`quarter-glass-${suf}`, 'glassRear',
-    [-0.95, s * 0.820, 0.862], [-1.14, s * 0.810, 0.862],
-    [-1.08, s * 0.700, 1.120]);
 }
 // front grille / badge / plate
 quad('grille', 'trim', [1.842, -0.31, 0.48], [1.842, 0.31, 0.48], [1.842, 0.31, 0.59], [1.842, -0.31, 0.59]);

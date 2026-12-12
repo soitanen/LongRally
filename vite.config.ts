@@ -6,6 +6,7 @@ export default defineConfig({
       input: {
         main: 'index.html',
         editor: 'editor.html',
+        modelEditor: 'model-editor.html',
       },
     },
   },

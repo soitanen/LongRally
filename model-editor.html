@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Long Rally — редактор полигонов</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; font-family: system-ui, "Segoe UI", Arial, sans-serif; color: #e8edf2; }
+    canvas { display: block; }
+    #panel {
+      position: fixed; left: 16px; top: 16px; width: 292px; max-height: calc(100vh - 32px);
+      overflow: auto; padding: 14px 14px 12px; border-radius: 14px;
+      background: rgba(17, 23, 31, .9); box-shadow: 0 8px 30px rgba(0,0,0,.28);
+      backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.08); z-index: 4;
+    }
+    h1 { margin: 0 0 5px; font-size: 16px; letter-spacing: .02em; }
+    .hint { margin: 0 0 10px; font-size: 11px; line-height: 1.45; color: #aeb9c4; }
+    #palette { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0 10px; }
+    .swatch {
+      display: flex; align-items: center; gap: 7px; padding: 6px 7px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.08); background: rgba(255,255,255,.035);
+      color: #dfe7ee; font-size: 10px; cursor: pointer; text-align: left; line-height: 1.15;
+    }
+    .swatch i { width: 15px; height: 15px; border-radius: 4px; border: 1px solid rgba(0,0,0,.35); flex: 0 0 auto; }
+    .swatch.active { border-color: #ff8a3d; background: rgba(255,138,61,.15); box-shadow: 0 0 0 1px rgba(255,138,61,.35) inset; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 7px 0; font-size: 11px; color: #c5d0da; }
+    .row label { display: inline-flex; align-items: center; gap: 6px; }
+    input[type="color"] { width: 34px; height: 24px; border: 0; padding: 0; background: transparent; cursor: pointer; }
+    button {
+      border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.06); color: #e8edf2;
+      border-radius: 8px; padding: 6px 9px; font-size: 11px; cursor: pointer;
+    }
+    button:hover { background: rgba(255,255,255,.11); }
+    #download { background: #ff7a2f; border-color: #ff7a2f; color: #1a1208; font-weight: 700; }
+    #download:hover { background: #ff8f4f; }
+    #status { margin-top: 9px; font-size: 10px; color: #9fb0bd; line-height: 1.35; }
+    #partInfo {
+      position: fixed; left: 16px; bottom: 14px; z-index: 4; padding: 7px 10px;
+      border-radius: 9px; background: rgba(17,23,31,.86); font-size: 11px; color: #dfe7ee;
+      border: 1px solid rgba(255,255,255,.08); pointer-events: none;
+    }
+    #partInfo b { color: #ffb27a; font-weight: 650; }
+    .file { display: block; margin-top: 2px; }
+    .file input { display: none; }
+    .file span { display: inline-block; padding: 6px 9px; border-radius: 8px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); cursor: pointer; }
+  </style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="panel">
+  <h1>Редактор полигонов</h1>
+  <p class="hint">ЛКМ — красить полигон. Перетаскивание — вращать, колесо — зум, Ctrl+Z — отменить. Полигоны под курсором подсвечиваются.</p>
+  <div id="palette"></div>
+  <div class="row">
+    <label>Свой цвет <input type="color" id="customColor" value="#2f7fd6" /></label>
+  </div>
+  <div class="row">
+    <button id="undo">Отменить</button>
+    <button id="reset">Сбросить</button>
+    <button id="download">Скачать model.json</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="wire" /> Каркас</label>
+    <label class="file"><span>Загрузить model.json</span><input type="file" id="load" accept=".json,application/json" /></label>
+  </div>
+  <div id="status">Загрузка…</div>
+</div>
+<div id="partInfo">Наведи на полигон</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { normalizeCarModel, resolveModelColor } from '/src/carModel.ts';
+
+const MODEL_URL = '/cars/lada-kalina-rally/model.json';
+const LABELS = {
+  body: 'Кузов',
+  glass: 'Стекло',
+  glassRear: 'Заднее стекло',
+  trim: 'Чёрный',
+  lightFront: 'Фары',
+  lightRear: 'Фонари',
+  amber: 'Поворотники',
+  plate: 'Номер',
+  secondary: 'Тёмный',
+  cabin: 'Салон',
+  wheel: 'Колёса',
+  accent: 'Акцент',
+};
+const ORDER = ['body','glass','glassRear','trim','lightFront','lightRear','amber','plate','secondary','cabin','wheel','accent'];
+
+const canvas = document.getElementById('view');
+const panel = document.getElementById('panel');
+const paletteEl = document.getElementById('palette');
+const statusEl = document.getElementById('status');
+const partInfoEl = document.getElementById('partInfo');
+const customColor = document.getElementById('customColor');
+const wireCheckbox = document.getElementById('wire');
+const loadInput = document.getElementById('load');
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dfe4ea');
+scene.fog = new THREE.Fog('#dfe4ea', 22, 46);
+scene.add(new THREE.HemisphereLight('#ffffff', '#8b96a5', 1.55));
+const sun = new THREE.DirectionalLight('#fff4df', 2.2);
+sun.position.set(6, 10, 7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+const shadowSize = 7;
+Object.assign(sun.shadow.camera, { left: -shadowSize, right: shadowSize, top: shadowSize, bottom: -shadowSize });
+scene.add(sun);
+scene.add(new THREE.AmbientLight('#ffffff', 0.35));
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshLambertMaterial({ color: '#c8cfd6' }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+const grid = new THREE.GridHelper(60, 60, '#aeb8c2', '#bcc5cd');
+grid.position.y = 0.002;
+scene.add(grid);
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
+const target = new THREE.Vector3(-0.65, 0.72, 0);
+let orbitTheta = 0.80;
+let orbitPhi = 1.10;
+let orbitRadius = 10.6;
+
+function updateCamera() {
+  camera.position.set(
+    target.x + orbitRadius * Math.sin(orbitPhi) * Math.cos(orbitTheta),
+    target.y + orbitRadius * Math.cos(orbitPhi),
+    target.z + orbitRadius * Math.sin(orbitPhi) * Math.sin(orbitTheta),
+  );
+  camera.lookAt(target);
+}
+updateCamera();
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+let carGroup = null;
+let paintMesh = null;
+let paintGeo = null;
+let colorAttr = null;
+let wireMesh = null;
+let hoverLine = null;
+let model = null;
+let originalRaw = null;
+let faceHex = [];
+let facePositions = [];
+let facePartNames = [];
+let history = [];
+let brushHex = '#2f7fd6';
+
+const hoverGeo = new THREE.BufferGeometry();
+hoverGeo.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 0,0,0, 0,0,0], 3));
+hoverLine = new THREE.LineSegments(hoverGeo, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.95 }));
+hoverLine.visible = false;
+hoverLine.renderOrder = 20;
+scene.add(hoverLine);
+
+function materialFor(hex) {
+  return new THREE.MeshLambertMaterial({ color: hex, side: THREE.DoubleSide });
+}
+
+function addNonPaintable(part) {
+  const group = carGroup;
+  const hex = resolveModelColor(model, part.color, '#d85a3a');
+  if (part.type === 'box') {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(part.size.x, part.size.z, part.size.y), materialFor(hex));
+    mesh.position.set(part.center.x, part.center.z + part.size.z / 2, part.center.y);
+    group.add(mesh);
+  } else if (part.type === 'cylinder') {
+    const geo = new THREE.CylinderGeometry(part.radius, part.radius, part.length, part.segments ?? 8);
+    const mesh = new THREE.Mesh(geo, materialFor(hex));
+    if (part.axis === 'y') mesh.rotation.x = Math.PI / 2;
+    else if (part.axis === 'x') mesh.rotation.z = Math.PI / 2;
+    mesh.position.set(part.center.x, part.center.z, part.center.y);
+    group.add(mesh);
+  } else if (part.type === 'wedge') {
+    // fallback for legacy models; the current Kalina model has no wedges
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(part.size.x, part.size.z, part.size.y), materialFor(hex));
+    mesh.position.set(part.center.x, part.center.z + part.size.z / 2, part.center.y);
+    group.add(mesh);
+  }
+}
+
+function addWheels() {
+  const w = model.wheels || {};
+  const radius = w.radius ?? model.wheelRadius ?? 0.3;
+  const width = w.width ?? model.wheelWidth ?? 0.24;
+  const frontX = w.frontAxleX ?? ((model.wheelBase ?? 2.4) / 2);
+  const rearX = w.rearAxleX ?? -((model.wheelBase ?? 2.4) / 2);
+  const yOff = w.yOffset ?? 0.7;
+  const segments = w.segments ?? 10;
+  const hex = resolveModelColor(model, w.color ?? 'wheel', '#23282b');
+  const wheelGeo = new THREE.CylinderGeometry(radius, radius, width, segments);
+  wheelGeo.rotateX(Math.PI / 2);
+  for (const [axleX, steer] of [[frontX, true], [rearX, false]]) {
+    for (const side of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(axleX, radius, side * yOff);
+      pivot.add(new THREE.Mesh(wheelGeo, materialFor(hex)));
+      carGroup.add(pivot);
+    }
+  }
+}
+
+function collectPaintFaces(rawModel) {
+  const faces = [];
+  for (const part of rawModel.parts || []) {
+    const name = part.name || part.type;
+    const hex = String(resolveModelColor(rawModel, part.color, '#d85a3a')).toLowerCase();
+    if (part.type === 'mesh') {
+      for (const tri of part.triangles) {
+        const p = tri.map((i) => part.vertices[i]).filter(Boolean);
+        if (p.length === 3) faces.push({ positions: p, hex, name });
+      }
+    } else if (part.type === 'quad') {
+      const p = part.points;
+      faces.push({ positions: [p[0], p[1], p[2]], hex, name });
+      faces.push({ positions: [p[0], p[2], p[3]], hex, name });
+    } else if (part.type === 'tri') {
+      const p = part.points;
+      faces.push({ positions: [p[0], p[1], p[2]], hex, name });
+    } else {
+      addNonPaintable(part);
+    }
+  }
+  return faces;
+}
+
+function rebuildCar() {
+  if (carGroup) {
+    scene.remove(carGroup);
+    carGroup.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+  }
+  carGroup = new THREE.Group();
+  scene.add(carGroup);
+  history = [];
+
+  const faces = collectPaintFaces(model);
+  faceHex = faces.map((f) => f.hex);
+  facePositions = faces.map((f) => f.positions);
+  facePartNames = faces.map((f) => f.name);
+
+  const positions = new Float32Array(faces.length * 9);
+  const colors = new Float32Array(faces.length * 9);
+  let o = 0;
+  for (let i = 0; i < faces.length; i++) {
+    const c = new THREE.Color(faces[i].hex);
+    for (const p of faces[i].positions) {
+      positions[o] = p.x; positions[o + 1] = p.z; positions[o + 2] = p.y;
+      colors[o] = c.r; colors[o + 1] = c.g; colors[o + 2] = c.b;
+      o += 3;
+    }
+  }
+  paintGeo = new THREE.BufferGeometry();
+  paintGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  colorAttr = new THREE.BufferAttribute(colors, 3);
+  paintGeo.setAttribute('color', colorAttr);
+  paintMesh = new THREE.Mesh(paintGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  paintMesh.castShadow = true;
+  paintMesh.receiveShadow = true;
+  carGroup.add(paintMesh);
+
+  wireMesh = new THREE.LineSegments(new THREE.WireframeGeometry(paintGeo), new THREE.LineBasicMaterial({ color: 0x0b1016, transparent: true, opacity: 0.22 }));
+  wireMesh.visible = wireCheckbox.checked;
+  carGroup.add(wireMesh);
+
+  addWheels();
+  carGroup.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+
+  statusEl.textContent = `Полигонов: ${faces.length}. Красить: ЛКМ.`;
+  buildPalette();
+}
+
+function buildPalette() {
+  paletteEl.innerHTML = '';
+  const keys = [...ORDER.filter((k) => model.colors?.[k]), ...Object.keys(model.colors || {}).filter((k) => !ORDER.includes(k))];
+  for (const key of keys) {
+    const hex = model.colors[key];
+    const btn = document.createElement('button');
+    btn.className = 'swatch' + (hex.toLowerCase() === brushHex.toLowerCase() ? ' active' : '');
+    btn.dataset.key = key;
+    btn.innerHTML = `<i style="background:${hex}"></i><span>${LABELS[key] || key}</span>`;
+    btn.title = `${key} ${hex}`;
+    btn.addEventListener('click', () => {
+      brushHex = hex;
+      customColor.value = hex;
+      for (const el of paletteEl.querySelectorAll('.swatch')) el.classList.toggle('active', el.dataset.key === key);
+    });
+    paletteEl.appendChild(btn);
+  }
+}
+
+function setFaceColor(faceIndex, hex) {
+  faceHex[faceIndex] = hex;
+  const c = new THREE.Color(hex);
+  const a = colorAttr.array;
+  const off = faceIndex * 9;
+  for (let k = 0; k < 3; k++) {
+    a[off + k * 3] = c.r;
+    a[off + k * 3 + 1] = c.g;
+    a[off + k * 3 + 2] = c.b;
+  }
+  colorAttr.needsUpdate = true;
+}
+
+function paintFace(faceIndex, hex) {
+  const old = faceHex[faceIndex];
+  if (!old || old === hex) return;
+  history.push({ faceIndex, old });
+  setFaceColor(faceIndex, hex);
+}
+
+function hitFace(event) {
+  const rect = canvas.getBoundingClientRect();
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObject(paintMesh, false);
+  return hits[0] || null;
+}
+
+function updateHover(event) {
+  const hit = hitFace(event);
+  if (!hit || hit.faceIndex == null) {
+    hoverLine.visible = false;
+    partInfoEl.textContent = 'Наведи на полигон';
+    return;
+  }
+  const face = hit.faceIndex;
+  const pos = paintGeo.getAttribute('position');
+  const hp = hoverLine.geometry.getAttribute('position');
+  for (let k = 0; k < 3; k++) {
+    const i = face * 3 + k;
+    hp.setXYZ(k, pos.getX(i), pos.getY(i), pos.getZ(i));
+  }
+  hp.needsUpdate = true;
+  hoverLine.visible = true;
+  partInfoEl.innerHTML = `<b>${facePartNames[face] || 'polygon'}</b> · ${faceHex[face]}`;
+}
+
+let dragging = false;
+let dragMoved = false;
+let lastX = 0, lastY = 0, downX = 0, downY = 0;
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  dragging = true;
+  dragMoved = false;
+  lastX = downX = e.clientX;
+  lastY = downY = e.clientY;
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (dragging) {
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    if (Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) > 3) dragMoved = true;
+    if (dragMoved) {
+      orbitTheta += dx * 0.006;
+      orbitPhi = Math.max(0.18, Math.min(1.46, orbitPhi - dy * 0.006));
+      updateCamera();
+      lastX = e.clientX; lastY = e.clientY;
+      hoverLine.visible = false;
+    }
+  } else {
+    updateHover(e);
+  }
+});
+canvas.addEventListener('pointerup', (e) => {
+  if (e.button !== 0) return;
+  if (!dragMoved) {
+    const hit = hitFace(e);
+    if (hit && hit.faceIndex != null) paintFace(hit.faceIndex, brushHex);
+  }
+  dragging = false;
+  try { canvas.releasePointerCapture(e.pointerId); } catch {}
+});
+canvas.addEventListener('pointerleave', () => { if (!dragging) { hoverLine.visible = false; partInfoEl.textContent = 'Наведи на полигон'; } });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbitRadius = Math.max(4.2, Math.min(15, orbitRadius * (1 + Math.sign(e.deltaY) * 0.08)));
+  updateCamera();
+}, { passive: false });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+customColor.addEventListener('input', () => {
+  brushHex = customColor.value.toLowerCase();
+  for (const el of paletteEl.querySelectorAll('.swatch')) el.classList.remove('active');
+});
+
+wireCheckbox.addEventListener('change', () => { if (wireMesh) wireMesh.visible = wireCheckbox.checked; });
+
+document.getElementById('undo').addEventListener('click', () => {
+  const h = history.pop();
+  if (!h) return;
+  setFaceColor(h.faceIndex, h.old);
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  if (!originalRaw) return;
+  applyModel(JSON.parse(originalRaw));
+});
+
+document.getElementById('download').addEventListener('click', () => {
+  downloadModel();
+});
+
+loadInput.addEventListener('change', async () => {
+  const file = loadInput.files?.[0];
+  if (!file) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    applyModel(raw);
+    originalRaw = JSON.stringify(raw);
+  } catch (err) {
+    statusEl.textContent = 'Не удалось прочитать model.json: ' + err.message;
+  } finally {
+    loadInput.value = '';
+  }
+});
+
+function buildExportModel() {
+  const out = {
+    version: model.version ?? 1,
+    name: model.name,
+    style: model.style,
+    dimensions: model.dimensions,
+    colors: { ...model.colors },
+    wheels: model.wheels,
+    parts: [],
+  };
+  for (const part of model.parts || []) {
+    if (part.type === 'box' || part.type === 'cylinder' || part.type === 'wedge') out.parts.push(part);
+  }
+
+  const keyByHex = new Map();
+  for (const [key, hex] of Object.entries(out.colors)) keyByHex.set(String(hex).toLowerCase(), key);
+
+  const groups = new Map();
+  const groupFor = (hex) => {
+    let key = keyByHex.get(hex);
+    if (!key) {
+      key = 'custom_' + hex.replace('#', '');
+      out.colors[key] = hex;
+      keyByHex.set(hex, key);
+    }
+    let g = groups.get(key);
+    if (!g) { g = { vertices: [], triangles: [], map: new Map() }; groups.set(key, g); }
+    return g;
+  };
+
+  for (let i = 0; i < faceHex.length; i++) {
+    const g = groupFor(faceHex[i]);
+    const tri = [];
+    for (const p of facePositions[i]) {
+      const key = `${p.x.toFixed(3)}|${p.y.toFixed(3)}|${p.z.toFixed(3)}`;
+      let idx = g.map.get(key);
+      if (idx === undefined) {
+        idx = g.vertices.length;
+        g.vertices.push({ x: +p.x.toFixed(3), y: +p.y.toFixed(3), z: +p.z.toFixed(3) });
+        g.map.set(key, idx);
+      }
+      tri.push(idx);
+    }
+    if (tri[0] !== tri[1] && tri[1] !== tri[2] && tri[0] !== tri[2]) g.triangles.push(tri);
+  }
+
+  for (const [color, g] of groups) {
+    if (g.triangles.length) out.parts.push({ name: `edited-${color}`, type: 'mesh', vertices: g.vertices, triangles: g.triangles, color });
+  }
+  return out;
+}
+
+function downloadModel() {
+  const out = buildExportModel();
+  const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'model.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  statusEl.textContent = `Скачано: ${faceHex.length} полигонов. Замени public/cars/lada-kalina-rally/model.json и пересобери проект.`;
+}
+
+function applyModel(raw) {
+  const m = normalizeCarModel(raw);
+  if (!m) throw new Error('normalizeCarModel failed');
+  model = m;
+  brushHex = String(model.colors?.body || '#2f7fd6').toLowerCase();
+  customColor.value = brushHex;
+  rebuildCar();
+}
+
+window.__editor = {
+  get faceHex() { return faceHex; },
+  get facePartNames() { return facePartNames; },
+  get facePositions() { return facePositions; },
+  paintFace,
+  setFaceColor,
+  buildExportModel,
+  paintFirst(name, hex) {
+    const i = facePartNames.findIndex((n) => n === name);
+    if (i >= 0) paintFace(i, hex);
+    return i;
+  },
+};
+
+async function boot() {
+  try {
+    const raw = await (await fetch(MODEL_URL, { cache: 'no-store' })).json();
+    originalRaw = JSON.stringify(raw);
+    applyModel(raw);
+  } catch (err) {
+    statusEl.textContent = 'Не удалось загрузить модель: ' + err.message;
+    console.error(err);
+  }
+  const frame = () => { renderer.render(scene, camera); requestAnimationFrame(frame); };
+  frame();
+}
+boot();
+
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+});
+addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    const h = history.pop();
+    if (h) setFaceColor(h.faceIndex, h.old);
+  }
+});
+</script>
+</body>
+</html>
