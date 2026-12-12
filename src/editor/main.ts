@@ -25,6 +25,7 @@ import {
   type CustomTrack,
   type CustomTrackGeo,
   type CustomTrackMeta,
+  type TerrainDemGrid,
 } from '../custom';
 import { Renderer } from '../render3d';
 import {
@@ -46,7 +47,7 @@ interface Snapshot {
   halfWidth: number;
   calibrated: boolean;
   terrainPaint: TerrainPaintPoint[];
-  terrainDem: null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] };
+  terrainDem: TerrainDemGrid | null;
   props: CustomProp[];
   areas: AreaPolygon[];
   mode: 'image' | 'geo' | 'empty';
@@ -114,7 +115,7 @@ const state = {
   hoverSegment: -1,
   dirty: false,
   terrainPaint: [] as TerrainPaintPoint[],
-  terrainDem: null as null | { x0:number;y0:number;cell:number;cols:number;rows:number;heights:number[] },
+  terrainDem: null as TerrainDemGrid | null,
   brushRadius: 25,
   brushStrength: 2,
   props: [] as CustomProp[],
@@ -333,29 +334,60 @@ async function pullDemHeights(): Promise<void> {
       const h = heights[i];
       if (Number.isFinite(h as number)) { state.points[i].z = Number(h); ok++; }
     }
-    // coarse DEM grid around points for terrain base
-    const margin = 120 / Math.max(0.1, state.scale); // px
+    // DEM only inside a 300 m corridor along the road: the old dense grid
+    // wasted most of its samples on empty land far from the stage.
+    const corridorPx = 300 / Math.max(0.1, state.scale);
+    const distToRoadPx = (x: number, y: number): number => {
+      let best = Infinity;
+      const pts = state.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const ax = pts[i].x, ay = pts[i].y;
+        const bx = pts[i + 1].x, by = pts[i + 1].y;
+        const dx = bx - ax, dy = by - ay;
+        const len2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len2));
+        const qx = ax + dx * t, qy = ay + dy * t;
+        const d = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+        if (d < best) best = d;
+      }
+      return Math.sqrt(best);
+    };
+
     let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
     for (const p of state.points) { minX=Math.min(minX,p.x); minY=Math.min(minY,p.y); maxX=Math.max(maxX,p.x); maxY=Math.max(maxY,p.y); }
-    minX-=margin; minY-=margin; maxX+=margin; maxY+=margin;
-    const cellPx = 30 / Math.max(0.1, state.scale); // ~30m
+    minX-=corridorPx; minY-=corridorPx; maxX+=corridorPx; maxY+=corridorPx;
+    const cellPx = 30 / Math.max(0.1, state.scale); // ~30 m
     const cols = Math.max(2, Math.ceil((maxX-minX)/cellPx)+1);
     const rows = Math.max(2, Math.ceil((maxY-minY)/cellPx)+1);
     const gridPts: Array<{lat:number;lon:number}> = [];
-    for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) gridPts.push(imagePointToLatLon(state.geo!, minX + c*cellPx, minY + r*cellPx));
+    const gridCells: Array<[number, number]> = [];
+    for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) {
+      const x = minX + c * cellPx;
+      const y = minY + r * cellPx;
+      if (distToRoadPx(x, y) > corridorPx) continue;
+      gridCells.push([c, r]);
+      gridPts.push(imagePointToLatLon(state.geo!, x, y));
+    }
     const gridHeights = await sampleDemHeights(gridPts, 14, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
-    state.terrainDem = sanitizeDemGrid({ x0:minX, y0:minY, cell:cellPx, cols, rows, heights: gridHeights.map(v => Number.isFinite(v as number) ? Number(v) : 0) });
+    const cells: Array<[number, number, number]> = [];
+    for (let i = 0; i < gridCells.length; i++) {
+      const h = gridHeights[i];
+      if (Number.isFinite(h as number)) cells.push([gridCells[i][0], gridCells[i][1], Number(h)]);
+    }
+    state.terrainDem = sanitizeDemGrid({ x0:minX, y0:minY, cell:cellPx, cols, rows, cells });
     // A spike can also land directly on a road point; snap such points to the
     // (already filtered) grid beneath them.
     const dem = state.terrainDem;
+    const demMap = new Map<number, number>();
+    for (const [c, r, h] of dem.cells ?? []) demMap.set(r * dem.cols + c, h);
     const pointLimit = Math.max(20, cellPx * 0.5);
     for (const pt of state.points) {
       const c = Math.round((pt.x - dem.x0) / dem.cell);
       const r = Math.round((pt.y - dem.y0) / dem.cell);
       if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) continue;
-      const h = Number(dem.heights[r * dem.cols + c]);
+      const h = demMap.get(r * dem.cols + c);
       const pz = pt.z ?? 0;
-      if (Number.isFinite(h) && Math.abs(pz - h) > pointLimit) pt.z = h;
+      if (h !== undefined && Math.abs(pz - h) > pointLimit) pt.z = h;
     }
     state.dirty = true;
     refreshPreview();
@@ -562,14 +594,34 @@ function reliefColor(z:number, minZ:number, maxZ:number): string {
   return `rgba(${r},${g},${b},0.42)`;
 }
 
+const editorDemCache = new WeakMap<TerrainDemGrid, Map<number, number>>();
+function editorDemHeight(dem: TerrainDemGrid, c: number, r: number): number | null {
+  if (c < 0 || r < 0 || c >= dem.cols || r >= dem.rows) return null;
+  if (dem.heights) {
+    const h = dem.heights[r * dem.cols + c];
+    return Number.isFinite(h) ? Number(h) : null;
+  }
+  let map = editorDemCache.get(dem);
+  if (!map) {
+    map = new Map();
+    for (const [cc, rr, h] of dem.cells ?? []) map.set(rr * dem.cols + cc, h);
+    editorDemCache.set(dem, map);
+  }
+  const h = map.get(r * dem.cols + c);
+  return h === undefined ? null : h;
+}
+function editorDemValues(dem: TerrainDemGrid): number[] {
+  return dem.heights ? [...dem.heights] : (dem.cells ?? []).map((c) => c[2]);
+}
+
 function drawReliefOverlay(): void {
   const show = (document.getElementById('show-relief') as HTMLInputElement | null)?.checked;
   if (!show) return;
   const dem = state.terrainDem ? sanitizeDemGrid(state.terrainDem) : null;
   const c = ctx!;
-  if (dem && dem.heights && dem.heights.length) {
+  if (dem && editorDemValues(dem).length) {
     let minZ=Infinity,maxZ=-Infinity;
-    for (const h of dem.heights) { const v=Number(h); if(!Number.isFinite(v)) continue; minZ=Math.min(minZ,v); maxZ=Math.max(maxZ,v); }
+    for (const h of editorDemValues(dem)) { const v=Number(h); if(!Number.isFinite(v)) continue; minZ=Math.min(minZ,v); maxZ=Math.max(maxZ,v); }
     if (!Number.isFinite(minZ)) { minZ=0; maxZ=1; }
     if (maxZ-minZ < 1) { maxZ = minZ+1; }
     c.save();
@@ -578,7 +630,8 @@ function drawReliefOverlay(): void {
     c.translate(-cam.x, -cam.y);
     for (let r=0;r<dem.rows-1;r++){
       for (let col=0;col<dem.cols-1;col++){
-        const z = Number(dem.heights[r*dem.cols+col] ?? 0);
+        const z = editorDemHeight(dem, col, r);
+        if (z === null) continue;
         c.fillStyle = reliefColor(z, minZ, maxZ);
         c.fillRect(dem.x0 + col*dem.cell, dem.y0 + r*dem.cell, dem.cell+0.8, dem.cell+0.8);
       }
@@ -589,9 +642,10 @@ function drawReliefOverlay(): void {
     for (let level=Math.ceil(minZ/step)*step; level<=maxZ; level+=step){
       for (let r=0;r<dem.rows-1;r++){
         for (let col=0;col<dem.cols-1;col++){
-          const z = Number(dem.heights[r*dem.cols+col] ?? 0);
-          const zr = Number(dem.heights[r*dem.cols+col+1] ?? 0);
-          const zd = Number(dem.heights[(r+1)*dem.cols+col] ?? 0);
+          const z = editorDemHeight(dem, col, r);
+          const zr = editorDemHeight(dem, col+1, r);
+          const zd = editorDemHeight(dem, col, r+1);
+          if (z === null || zr === null || zd === null) continue;
           const x=dem.x0+col*dem.cell, y=dem.y0+r*dem.cell;
           if ((z<level)!==(zr<level)) { const t=(level-z)/((zr-z)||1); c.beginPath(); c.moveTo(x+t*dem.cell,y); c.lineTo(x+t*dem.cell,y+dem.cell*0.2); c.stroke(); }
           if ((z<level)!==(zd<level)) { const t=(level-z)/((zd-z)||1); c.beginPath(); c.moveTo(x,y+t*dem.cell); c.lineTo(x+dem.cell*0.2,y+t*dem.cell); c.stroke(); }
@@ -705,8 +759,8 @@ function drawRawDem(): void {
   c.fillStyle = '#ffd0a0';
   for (let r = 0; r < dem.rows; r += 2) {
     for (let col = 0; col < dem.cols; col += 2) {
-      const h = dem.heights[r * dem.cols + col];
-      if (!Number.isFinite(h)) continue;
+      const h = editorDemHeight(dem, col, r);
+      if (h === null) continue;
       c.fillText(h.toFixed(0), dem.x0 + col * dem.cell + 2 / cam.zoom, dem.y0 + r * dem.cell - 2 / cam.zoom);
     }
   }
@@ -1083,7 +1137,9 @@ function applySnapshot(snap: Snapshot): void {
   state.halfWidth = snap.halfWidth;
   state.calibrated = snap.calibrated;
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
-  state.terrainDem = snap.terrainDem ? { ...snap.terrainDem, heights: [...snap.terrainDem.heights] } : null;
+  state.terrainDem = snap.terrainDem
+    ? { ...snap.terrainDem, heights: snap.terrainDem.heights ? [...snap.terrainDem.heights] : undefined, cells: snap.terrainDem.cells ? snap.terrainDem.cells.map((c) => [...c] as [number, number, number]) : undefined }
+    : null;
   state.props = (snap.props ?? []).map((p) => ({ ...p }));
   state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
   state.mode = snap.mode ?? state.mode;
@@ -2273,3 +2329,4 @@ function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+

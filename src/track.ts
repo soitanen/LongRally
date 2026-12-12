@@ -737,19 +737,46 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 
 
-interface DemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights:number[]; }
-function demHeightAt(grid: DemGrid, x:number, y:number): number {
+interface DemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights?:number[]; cells?:Array<[number,number,number]>; }
+const demCellCache = new WeakMap<DemGrid, Map<number, number>>();
+
+function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   const fx = (x - grid.x0) / grid.cell;
   const fy = (y - grid.y0) / grid.cell;
   const c0 = Math.floor(fx), r0 = Math.floor(fy);
   const tx = clamp(fx - c0, 0, 1), ty = clamp(fy - r0, 0, 1);
   const c1 = clamp(c0 + 1, 0, grid.cols - 1), r1 = clamp(r0 + 1, 0, grid.rows - 1);
   const cc0 = clamp(c0, 0, grid.cols - 1), rr0 = clamp(r0, 0, grid.rows - 1);
-  const i00 = grid.heights[rr0*grid.cols+cc0] ?? 0;
-  const i10 = grid.heights[rr0*grid.cols+c1] ?? 0;
-  const i01 = grid.heights[r1*grid.cols+cc0] ?? 0;
-  const i11 = grid.heights[r1*grid.cols+c1] ?? 0;
-  const a = i00 + (i10-i00)*tx; const b = i01 + (i11-i01)*tx; return a + (b-a)*ty;
+
+  if (grid.cells) {
+    let map = demCellCache.get(grid);
+    if (!map) {
+      map = new Map();
+      for (const [c, r, h] of grid.cells) map.set(r * grid.cols + c, h);
+      demCellCache.set(grid, map);
+    }
+    const i00 = map.get(rr0 * grid.cols + cc0);
+    const i10 = map.get(rr0 * grid.cols + c1);
+    const i01 = map.get(r1 * grid.cols + cc0);
+    const i11 = map.get(r1 * grid.cols + c1);
+    if (i00 !== undefined && i10 !== undefined && i01 !== undefined && i11 !== undefined) {
+      const aa = i00 + (i10 - i00) * tx;
+      const bb = i01 + (i11 - i01) * tx;
+      return aa + (bb - aa) * ty;
+    }
+    // Nearest sampled cell in the corridor; null when outside it.
+    for (const d of [map.get(rr0 * grid.cols + cc0), map.get(rr0 * grid.cols + c1), map.get(r1 * grid.cols + cc0), map.get(r1 * grid.cols + c1)]) {
+      if (d !== undefined) return d;
+    }
+    return null;
+  }
+
+  const heights = grid.heights ?? [];
+  const i00 = heights[rr0*grid.cols+cc0] ?? 0;
+  const i10 = heights[rr0*grid.cols+c1] ?? 0;
+  const i01 = heights[r1*grid.cols+cc0] ?? 0;
+  const i11 = heights[r1*grid.cols+c1] ?? 0;
+  const aa = i00 + (i10-i00)*tx; const bb = i01 + (i11-i01)*tx; return aa + (bb-aa)*ty;
 }
 /**
  * Terrarium tiles occasionally contain single bad pixels (voids / spot values)
@@ -758,7 +785,31 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number {
  */
 export function sanitizeDemGrid(grid: DemGrid): DemGrid {
   const { cols, rows } = grid;
-  const out = Array.from(grid.heights);
+  if (grid.cells) {
+    const map = new Map<number, number>();
+    for (const [c, r, h] of grid.cells) map.set(r * cols + c, h);
+    const limit = Math.max(20, grid.cell * 0.5);
+    for (const [idx, h] of [...map]) {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const neighbours: number[] = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (!dr && !dc) continue;
+          const rr = r + dr, cc = c + dc;
+          if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+          const v = map.get(rr * cols + cc);
+          if (v !== undefined) neighbours.push(v);
+        }
+      }
+      if (neighbours.length < 3) continue;
+      neighbours.sort((a, b) => a - b);
+      const median = neighbours[neighbours.length >> 1];
+      if (Math.abs(h - median) > limit) map.set(idx, median);
+    }
+    return { ...grid, cells: [...map].map(([idx, h]) => [idx % cols, Math.floor(idx / cols), h] as [number, number, number]) };
+  }
+  const out = Array.from(grid.heights ?? []);
   const limit = Math.max(20, grid.cell * 0.5);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -849,7 +900,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       // Base terrain: DEM (real) when available, otherwise procedural hills.
       let base;
       if (dem) {
-        base = demHeightAt(dem, x, y);
+        base = demHeightAt(dem, x, y) ?? (rz + (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18);
       } else {
         const hills = (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18;
         const bumps = (fbm(x / 70, y / 70, seed + 1337, 3) - 0.5) * 4;

@@ -27,7 +27,13 @@ export interface CustomTrackGeo {
 }
 
 export interface TerrainPaintPoint { x: number; y: number; z: number; r: number; }
-export interface TerrainDemGrid { x0:number; y0:number; cell:number; cols:number; rows:number; heights:number[]; }
+export interface TerrainDemGrid {
+  x0:number; y0:number; cell:number; cols:number; rows:number;
+  /** Legacy dense grid (all cells). */
+  heights?: number[];
+  /** Sparse cells sampled along the road corridor: [col, row, height]. */
+  cells?: Array<[number, number, number]>;
+}
 
 /** Object placed by hand in the editor. Coordinates are editor pixels. */
 export interface CustomProp {
@@ -238,8 +244,16 @@ function isDem(v: unknown): v is TerrainDemGrid {
   if (!Number.isFinite(g.x0) || !Number.isFinite(g.y0)) return false;
   if (!(g.cell > 0)) return false;
   if (!Number.isInteger(g.cols) || !Number.isInteger(g.rows) || g.cols < 1 || g.rows < 1) return false;
-  if (!Array.isArray(g.heights) || g.heights.length !== g.cols * g.rows) return false;
-  return g.heights.every((h: unknown) => typeof h === 'number' && Number.isFinite(h));
+  if (Array.isArray(g.heights)) {
+    if (g.heights.length !== g.cols * g.rows) return false;
+    return g.heights.every((h: unknown) => typeof h === 'number' && Number.isFinite(h));
+  }
+  if (!Array.isArray(g.cells)) return false;
+  return g.cells.every((c: unknown) =>
+    Array.isArray(c) && c.length === 3 &&
+    Number.isInteger(c[0]) && Number.isInteger(c[1]) &&
+    c[0] >= 0 && c[0] < g.cols && c[1] >= 0 && c[1] < g.rows &&
+    typeof c[2] === 'number' && Number.isFinite(c[2]));
 }
 function isProp(v: unknown): v is CustomProp {
   if (!v || typeof v !== 'object') return false;
