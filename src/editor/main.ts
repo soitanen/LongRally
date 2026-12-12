@@ -160,6 +160,7 @@ let toastTimer = 0;
 
 resizeCanvas();
 renderer3d = new Renderer(canvas3d, { resizeToCanvas: true });
+Object.assign(window, { editorDebug: { worldInfo: () => renderer3d?.worldInfo() } });
 fitView();
 bindUi();
 syncPropEditor();
@@ -221,7 +222,10 @@ function rebuildEditorModel(): void {
     editorTrack = track;
     editorBaseProps = track.props.slice(0, Math.max(0, track.props.length - state.props.length));
     renderer3d.setTrack(track);
-    renderer3d.setGridVisible((document.getElementById('show-raw-dem') as HTMLInputElement | null)?.checked ?? false);
+    renderer3d.setEditorGrid(editorGridSegments());
+    renderer3d.setGridVisible(
+      state.tool === 'terrain' || Boolean((document.getElementById('show-raw-dem') as HTMLInputElement | null)?.checked),
+    );
     model3dDirty = false;
   } catch (err) {
     console.warn('[editor] 3D preview failed', err);
@@ -229,6 +233,40 @@ function rebuildEditorModel(): void {
 }
 
 /** Cheap live update of placed objects without rebuilding terrain/trees. */
+/** Wire grid built from the exact DEM nodes the user can drag. */
+function editorGridSegments(): number[] {
+  const dem = state.terrainDem;
+  if (!dem) return [];
+  const scale = Math.max(0.001, state.scale);
+  const cell = dem.cell * scale;
+  const x0 = dem.x0 * scale;
+  const y0 = dem.y0 * scale;
+  const heights = new Map<number, number>();
+  if (dem.heights) {
+    for (let r = 0; r < dem.rows; r++) {
+      for (let c = 0; c < dem.cols; c++) heights.set(r * dem.cols + c, dem.heights[r * dem.cols + c]);
+    }
+  } else {
+    for (const [c, r, h] of dem.cells ?? []) heights.set(r * dem.cols + c, h);
+  }
+  const segments: number[] = [];
+  const at = (c: number, r: number): [number, number, number] | null => {
+    const h = heights.get(r * dem.cols + c);
+    return h === undefined ? null : [x0 + c * cell, h, y0 + r * cell];
+  };
+  for (let r = 0; r < dem.rows; r++) {
+    for (let c = 0; c < dem.cols; c++) {
+      const a = at(c, r);
+      if (!a) continue;
+      const right = at(c + 1, r);
+      const down = at(c, r + 1);
+      if (right) segments.push(a[0], a[1], a[2], right[0], right[1], right[2]);
+      if (down) segments.push(a[0], a[1], a[2], down[0], down[1], down[2]);
+    }
+  }
+  return segments;
+}
+
 function syncPropsTo3D(): void {
   if (!editorTrack || !renderer3d || viewMode !== '3d') return;
   const scale = Math.max(0.001, state.scale);
@@ -688,6 +726,7 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   }
   state.dirty = true;
   model3dDirty = true;
+  renderer3d?.setEditorGrid(editorGridSegments());
 }
 
 function nearestExtraNode(x: number, y: number, radiusPx: number): number | null {
@@ -1365,6 +1404,7 @@ function setTool(tool: Tool): void {
   }
   canvas.classList.toggle('calibrating', tool === 'calibrate');
   const rawDem = document.getElementById('show-raw-dem') as HTMLInputElement | null;
+  renderer3d?.setEditorGrid(editorGridSegments());
   renderer3d?.setGridVisible(tool === 'terrain' || Boolean(rawDem?.checked));
   if (tool === 'terrain' && model3dDirty && preview) rebuildEditorModel();
   updateHint();
@@ -1581,6 +1621,7 @@ function bindUi(): void {
       state.terrainDem.extra.push([pos.x, pos.y, value]);
       state.dirty = true;
       model3dDirty = true;
+      renderer3d?.setEditorGrid(editorGridSegments());
       refreshPreview();
       toast('Добавлен узел рельефа (голубой) — тяните его мышью');
       return;

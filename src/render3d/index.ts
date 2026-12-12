@@ -118,6 +118,24 @@ export class Renderer {
     if (this.grid) this.grid.visible = visible;
   }
 
+  /** Replace the wire grid with the editor's actual DEM nodes (world metres). */
+  setEditorGrid(segments: number[]): void {
+    if (!this.world) return;
+    if (this.grid) {
+      this.world.remove(this.grid);
+      this.grid.geometry.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(segments, 3));
+    this.grid = new THREE.LineSegments(
+      geo,
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthTest: false }),
+    );
+    this.grid.renderOrder = 998;
+    this.grid.visible = this.gridVisible;
+    this.world.add(this.grid);
+  }
+
   /** Editor: highlight the DEM node currently under the cursor. */
   setHoveredNode(pos: { x: number; y: number; z: number } | null): void {
     if (!this.hoverMarker) {
@@ -242,6 +260,8 @@ export class Renderer {
       children: this.world ? this.world.children.length : 0,
       camera: this.camera.position.toArray(),
       far: this.camera.far,
+      gridSegments: this.grid ? this.grid.geometry.getAttribute('position')?.count ?? 0 : 0,
+      gridVisible: this.grid?.visible ?? false,
     };
   }
 
