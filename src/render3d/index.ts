@@ -50,6 +50,8 @@ export class Renderer {
   private emitAcc = 0;
   private lastTime = 0;
   private grid: THREE.LineSegments | null = null;
+  private propsGroup: THREE.Group | null = null;
+  private currentTrack: Track | null = null;
   private resizeToCanvas: boolean;
 
   constructor(canvas: HTMLCanvasElement, options: { resizeToCanvas?: boolean } = {}) {
@@ -157,16 +159,32 @@ export class Renderer {
         if (mesh.geometry) mesh.geometry.dispose();
       });
     }
+    this.currentTrack = track;
     this.world = new THREE.Group();
     this.world.add(buildTerrainMesh(track));
     this.world.add(buildRoadMesh(track));
     this.world.add(buildTrees(track));
-    this.world.add(buildProps(track));
+    this.propsGroup = buildProps(track);
+    this.world.add(this.propsGroup);
     this.grid = buildTerrainWire(track);
     this.world.add(this.grid);
     this.scene.add(this.world);
     this.gravel.reset();
     this.traffic.clear();
+  }
+
+  /** Fast path for the editor: rebuild only placed objects, keep terrain/trees. */
+  updateProps(props: Track['props']): void {
+    if (!this.world || !this.currentTrack) return;
+    if (this.propsGroup) {
+      this.world.remove(this.propsGroup);
+      this.propsGroup.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+      });
+    }
+    this.propsGroup = buildProps({ ...this.currentTrack, props });
+    this.world.add(this.propsGroup);
   }
 
   resetEffects(): void {

@@ -9,6 +9,7 @@ import {
   type CustomTrackPoint,
   type RawTrack,
   type SurfaceKind,
+  type Track,
 } from '../track';
 import {
   blobToDataUrl,
@@ -133,6 +134,9 @@ const flyKeys = new Set<string>();
 let lookDrag: { mx: number; my: number } | null = null;
 let selectedProp: number | null = null;
 let propDrag = false;
+let editorTrack: Track | null = null;
+let editorBaseProps: Track['props'] = [];
+let propsDirty = false;
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
 let preview: RawTrack | null = null;
@@ -174,6 +178,10 @@ function frame(): void {
     drawScene();
   } else {
     updateFly(dt);
+    if (propsDirty) {
+      propsDirty = false;
+      syncPropsTo3D();
+    }
     if (model3dDirty && preview) rebuildEditorModel();
     renderer3d?.resizeNow();
     renderer3d?.setFreeCamera(freeCam, freeCam.yaw, freeCam.pitch);
@@ -209,12 +217,33 @@ function rebuildEditorModel(): void {
       },
       { name: state.name, seed: state.seed || 1, customId: 'editor-preview' },
     );
+    editorTrack = track;
+    editorBaseProps = track.props.slice(0, Math.max(0, track.props.length - state.props.length));
     renderer3d.setTrack(track);
     renderer3d.setGridVisible((document.getElementById('show-raw-dem') as HTMLInputElement | null)?.checked ?? false);
     model3dDirty = false;
   } catch (err) {
     console.warn('[editor] 3D preview failed', err);
   }
+}
+
+/** Cheap live update of placed objects without rebuilding terrain/trees. */
+function syncPropsTo3D(): void {
+  if (!editorTrack || !renderer3d || viewMode !== '3d') return;
+  const scale = Math.max(0.001, state.scale);
+  const placed = state.props.map((p) => ({
+    x: p.x * scale,
+    y: p.y * scale,
+    s: 0,
+    kind: p.kind,
+    size: p.size,
+    seed: 0.5,
+    heading: p.heading ?? 0,
+    scaleX: p.scaleX,
+    scaleY: p.scaleY,
+    scaleZ: p.scaleZ,
+  }));
+  renderer3d.updateProps([...editorBaseProps, ...placed]);
 }
 
 function setView(mode: '2d' | '3d'): void {
@@ -1408,7 +1437,7 @@ function bindUi(): void {
         prop.x = hit.x / Math.max(0.001, state.scale);
         prop.y = hit.y / Math.max(0.001, state.scale);
         state.dirty = true;
-        model3dDirty = true;
+        propsDirty = true;
       }
       return;
     }
@@ -1499,8 +1528,7 @@ function applyPropEdit(): void {
   p.scaleZ = val('prop-sz');
   p.heading = val('prop-heading');
   state.dirty = true;
-  model3dDirty = true;
-  refreshPreview();
+  propsDirty = true;
   syncPropEditor();
 }
 
@@ -1508,8 +1536,8 @@ function placeProp(x: number, y: number, kind: 'house' | 'spectator' | 'car'): v
   pushUndo();
   state.props.push({ x, y, kind, size: 1, heading: 0 });
   state.dirty = true;
-  model3dDirty = true;
-  refreshPreview();
+  propsDirty = true;
+  syncPropEditor();
 }
 
 function addAreaPoint(x: number, y: number): void {
@@ -1709,6 +1737,7 @@ function finishPolygon(): void {
   state.areas.push({ kind: state.tool, points: pendingPolygon.map((p) => ({ ...p })) });
   pendingPolygon = null;
   state.dirty = true;
+  // Areas change tree generation, so the full model must be rebuilt.
   model3dDirty = true;
   refreshPreview();
   toast(`Полигон «${state.tool === 'forest' ? 'лес' : 'поле'}» добавлен`);
@@ -2441,4 +2470,5 @@ function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+
 
