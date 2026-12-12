@@ -50,6 +50,8 @@ export class Renderer {
   private emitAcc = 0;
   private lastTime = 0;
   private grid: THREE.LineSegments | null = null;
+  private gridVisible = false;
+  private hoverMarker: THREE.Mesh | null = null;
   private propsGroup: THREE.Group | null = null;
   private currentTrack: Track | null = null;
   private selectionBox: THREE.LineSegments | null = null;
@@ -112,7 +114,24 @@ export class Renderer {
   }
 
   setGridVisible(visible: boolean): void {
+    this.gridVisible = visible;
     if (this.grid) this.grid.visible = visible;
+  }
+
+  /** Editor: highlight the DEM node currently under the cursor. */
+  setHoveredNode(pos: { x: number; y: number; z: number } | null): void {
+    if (!this.hoverMarker) {
+      const geo = new THREE.TorusGeometry(1.6, 0.18, 6, 16);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false });
+      this.hoverMarker = new THREE.Mesh(geo, mat);
+      this.hoverMarker.renderOrder = 999;
+      this.scene.add(this.hoverMarker);
+    }
+    this.hoverMarker.visible = Boolean(pos);
+    if (pos) {
+      this.hoverMarker.position.set(pos.x, pos.y + 0.35, pos.z);
+      this.hoverMarker.rotation.x = -Math.PI / 2;
+    }
   }
 
   renderFree(): void {
@@ -168,6 +187,7 @@ export class Renderer {
     this.propsGroup = buildProps(track);
     this.world.add(this.propsGroup);
     this.grid = buildTerrainWire(track);
+    this.grid.visible = this.gridVisible;
     this.world.add(this.grid);
     this.scene.add(this.world);
     this.gravel.reset();

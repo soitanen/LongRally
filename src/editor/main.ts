@@ -907,6 +907,11 @@ function drawRawDem(): void {
     ctx!.fillRect(sx + 8, sy - 26, 82, 20);
     ctx!.fillStyle = '#bff0ff';
     ctx!.fillText(`${node[2].toFixed(2)} м`, sx + 12, sy - 12);
+    ctx!.beginPath();
+    ctx!.arc(sx, sy, 8, 0, Math.PI * 2);
+    ctx!.strokeStyle = '#ffffff';
+    ctx!.lineWidth = 2;
+    ctx!.stroke();
   } else if (hoverNode && state.tool === 'terrain') {
     const h = editorDemHeight(dem, hoverNode.c, hoverNode.r);
     if (h !== null) {
@@ -917,6 +922,11 @@ function drawRawDem(): void {
       ctx!.fillRect(sx + 8, sy - 26, 78, 20);
       ctx!.fillStyle = '#ffe08a';
       ctx!.fillText(`${h.toFixed(2)} м`, sx + 12, sy - 12);
+      ctx!.beginPath();
+      ctx!.arc(sx, sy, 8, 0, Math.PI * 2);
+      ctx!.strokeStyle = '#ffffff';
+      ctx!.lineWidth = 2;
+      ctx!.stroke();
     }
   }
 }
@@ -1397,20 +1407,37 @@ function updateTerrainTip(clientX: number, clientY: number, nx: number, ny: numb
   if (!tip) return;
   if (state.tool !== 'terrain' || !state.terrainDem) {
     tip.classList.add('hidden');
+    renderer3d?.setHoveredNode(null);
     return;
   }
   const hit = renderer3d?.pickGround(nx, ny);
-  if (!hit) { tip.classList.add('hidden'); return; }
+  if (!hit) { tip.classList.add('hidden'); renderer3d?.setHoveredNode(null); return; }
   const scale = Math.max(0.001, state.scale);
   const px = hit.x / scale;
   const py = hit.y / scale;
   const extraIndex = nearestExtraNode(px, py, 12 / scale);
   let height: number | null = null;
-  if (extraIndex !== null) height = state.terrainDem.extra?.[extraIndex][2] ?? null;
-  else {
+  let marker: { x: number; y: number; z: number } | null = null;
+  if (extraIndex !== null) {
+    const node = state.terrainDem.extra?.[extraIndex];
+    if (node) {
+      height = node[2];
+      marker = { x: node[0] * scale, y: node[2], z: node[1] * scale };
+    }
+  } else {
     const node = nearestDemNode(px, py);
-    if (node) height = editorDemHeight(state.terrainDem, node.c, node.r);
+    if (node) {
+      height = editorDemHeight(state.terrainDem, node.c, node.r);
+      if (height !== null) {
+        marker = {
+          x: (state.terrainDem.x0 + node.c * state.terrainDem.cell) * scale,
+          y: height,
+          z: (state.terrainDem.y0 + node.r * state.terrainDem.cell) * scale,
+        };
+      }
+    }
   }
+  renderer3d?.setHoveredNode(marker);
   if (height === null) { tip.classList.add('hidden'); return; }
   tip.textContent = `${height.toFixed(2)} м`;
   const rect = byId('stage').getBoundingClientRect();
@@ -1629,6 +1656,7 @@ function bindUi(): void {
   });
   canvas3d.addEventListener('pointerleave', () => {
     document.getElementById('terrain-tip')?.classList.add('hidden');
+    renderer3d?.setHoveredNode(null);
   });
   canvas3d.addEventListener('pointermove', (event) => {
     const rect = canvas3d.getBoundingClientRect();
