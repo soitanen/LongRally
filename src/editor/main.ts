@@ -15,8 +15,6 @@ import {
   blobToDataUrl,
   deleteCustomTrack,
   downloadTrackFile,
-  listCustomTracks,
-  loadCustomTrack,
   parseTrackFile,
   saveCustomTrack,
   trackFileName,
@@ -1581,7 +1579,7 @@ function syncPropEditor(): void {
     const out = document.getElementById(`${id}-val`);
     if (out) out.textContent = value.toFixed(1) + suffix;
   };
-  const dims = p ? propDims(p) : PROP_BASE.house;
+  const dims = p ? propDims(p) : [6, 4, 5];
   set('prop-len', dims[0], ' м');
   set('prop-height', dims[1], ' м');
   set('prop-width', dims[2], ' м');
@@ -2138,19 +2136,66 @@ function syncGeoInputsToView(): void {
 
 /* ---------- saved tracks ---------- */
 
+/** Tracks read from tracks/manifest.json (files next to the editor). */
+let fileTracks: CustomTrack[] = [];
+
 async function refreshTracks(): Promise<void> {
+  fileTracks = [];
   try {
-    trackMetas = await listCustomTracks();
+    const r = await fetch(new URL('./tracks/manifest.json', location.href), { cache: 'no-store' });
+    if (r.ok) {
+      const data = await r.json();
+      const arr: string[] = Array.isArray(data)
+        ? data.filter((n): n is string => typeof n === 'string')
+        : Array.isArray((data as any)?.tracks)
+          ? (data as any).tracks.filter((n: any): n is string => typeof n === 'string')
+          : [];
+      for (const name of arr) {
+        try {
+          const fr = await fetch(new URL(`./tracks/${name}`, location.href), { cache: 'no-store' });
+          if (!fr.ok) continue;
+          const parsed = parseTrackFile(await fr.text());
+          const raw = buildCustomRaw({ points: parsed.points, scale: parsed.scale, halfWidth: parsed.halfWidth });
+          if (!raw) continue;
+          const gravel = raw.samples.filter((s) => s.surface === 'gravel').length;
+          const id = parsed.id ?? ('b-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24));
+          fileTracks.push({
+            id,
+            seed: parsed.seed,
+            name: parsed.name || name,
+            length: raw.length,
+            pointCount: parsed.points.length,
+            gravelPct: Math.round((gravel / raw.samples.length) * 100),
+            updatedAt: 0,
+            points: parsed.points,
+            scale: parsed.scale,
+            halfWidth: parsed.halfWidth,
+            geo: parsed.geo ?? null,
+            terrainPaint: parsed.terrainPaint,
+            terrainDem: parsed.terrainDem,
+            props: parsed.props,
+            areas: parsed.areas,
+            mode: parsed.mode,
+            image: parsed.image,
+          });
+        } catch (err) {
+          console.warn('[LongRally editor] track file skipped', name, err);
+        }
+      }
+    }
   } catch (error) {
-    console.warn('[LongRally editor] IndexedDB unavailable', error);
-    trackMetas = [];
+    console.warn('[LongRally editor] tracks manifest unavailable', error);
   }
+  trackMetas = fileTracks.map((t) => ({
+    id: t.id, seed: t.seed, name: t.name, length: t.length,
+    pointCount: t.pointCount, gravelPct: t.gravelPct, updatedAt: 0,
+  }));
   renderTrackList();
 }
 
 function renderTrackList(): void {
   if (!trackMetas.length) {
-    trackList.innerHTML = '<div class="empty">Сохранённых трасс пока нет. Обведите дорогу и нажмите «Сохранить».</div>';
+    trackList.innerHTML = '<div class="empty">В папке tracks/ нет трасс. Добавьте .longrally-track.json и нажмите ⟳.</div>';
     return;
   }
   trackList.innerHTML = trackMetas
@@ -2162,22 +2207,19 @@ function renderTrackList(): void {
             <span>${(meta.length / 1000).toFixed(2)} км · ${meta.pointCount} т. · ${meta.gravelPct}% гр.</span>
           </div>
           <button class="mini" type="button" data-open="${meta.id}" title="Открыть">✎</button>
-          <button class="mini danger" type="button" data-delete="${meta.id}" title="Удалить">✕</button>
         </div>`,
     )
     .join('');
   trackList.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((button) => {
     button.addEventListener('click', () => void openSaved(button.dataset.open!));
   });
-  trackList.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((button) => {
-    button.addEventListener('click', () => void removeSaved(button.dataset.delete!));
-  });
+
 }
 
 async function openSaved(id: string): Promise<void> {
   if (!(await confirmDiscard())) return;
   try {
-    const record = await loadCustomTrack(id);
+    const record = fileTracks.find((t) => t.id === id) ?? null;
     if (!record) {
       toast('Трасса не найдена', true);
       return;
