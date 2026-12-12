@@ -918,7 +918,10 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       // up to `cell` metres across, so a vertex just outside the road can still
       // poke through the road strip. Keep the whole corridor below the road.
       const flattenRadius = roadW[idx] + Math.max(6, cell * 1.2);
-      if (d < flattenRadius) z = rz - 0.25;
+      // Keep the corridor close to the underlying terrain, not to the linear
+      // interpolation between two control points. A 500 m straight described
+      // by only two points must still follow the hills in between.
+      if (d < flattenRadius) z = base - 0.25;
 
       // Apply editor paint points (world metres).
       if (paint.length) {
@@ -935,7 +938,9 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
           delta += p.z * w;
           wsum += w;
         }
-        if (wsum > 0) z += delta / Math.max(1, wsum) * clamp(wsum, 0, 1);
+        // Brush strokes accumulate: repeated clicks keep raising/lowering the
+        // terrain instead of averaging into the previous stroke.
+        if (wsum > 0) z += delta;
       }
       heights[idx] = z;
     }
@@ -1161,6 +1166,12 @@ export function generateCustomTrack(
     cell: input.terrainDem.cell * input.scale,
   } : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
+  // The road is a surface laid on top of the relief: after the terrain (and the
+  // editor brush) is final, lift every road sample onto it. This also makes a
+  // long two-point straight follow the terrain between the points.
+  for (const sample of raw.samples) {
+    sample.z = terrainHeightAt(terrain, sample.x, sample.y) + 0.06;
+  }
 
   return {
     seed,
