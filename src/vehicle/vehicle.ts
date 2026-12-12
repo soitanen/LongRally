@@ -360,11 +360,24 @@ export class Vehicle {
 
     // Ackermann first, then the per-wheel window around each mount's line of
     // travel. Only the steering assist (and its counter-steer share) applies it.
+    let askedSteer = 0;
+    let appliedSteer = 0;
     for (const w of this.wheels) {
-      w.steerAngle = this.ackermann(w, assistOut.steer, minTurnRadius);
+      const asked = this.ackermann(w, assistOut.steer, minTurnRadius);
+      w.steerAngle = asked;
       if (assistOut.steering > 0) {
         w.steerAngle = this.limitWheelSteer(w, u0, v0, snap.yawRate, assistOut, throttle);
       }
+      if (w.axleIndex === 0) {
+        askedSteer += Math.abs(asked);
+        appliedSteer += Math.abs(w.steerAngle);
+      }
+    }
+    // The green HUD marker must follow the angle the wheels actually got,
+    // including the per-wheel steer window, not just the assist output.
+    if (askedSteer > 1e-4) {
+      const scale = clamp(appliedSteer / askedSteer, 0, 1);
+      this.lastEffectiveInput.steer = assistOut.steer * scale;
     }
 
     // --- 5: wheel contacts, spring/damper, anti-roll ---------------------
@@ -455,6 +468,8 @@ export class Vehicle {
     let yawTorque = 0;
     let pitchTire = 0;
     let rollTire = 0;
+    let brakeCommanded = 0;
+    let brakeApplied = 0;
 
     for (let a = 0; a < s.axles.length; a++) {
       const axle = s.axles[a];
@@ -479,6 +494,7 @@ export class Vehicle {
       const wheelInertia = driveOut.inertia * (bothSpinning(axleWheels) ? 0.5 : 0.25);
       const brakeTorque = s.maxBrakeTorque * brake * axle.brakeShare;
       const handbrakeTorque = s.maxHandbrakeTorque * assistOut.handbrake * axle.handbrakeShare;
+      brakeCommanded += brakeTorque * axleWheels.length;
       const wheelAssists = {
         antiLock: assistOut.antiLock,
         corneringBrakes: isRearAxle ? assistOut.corneringBrakes : 0,
@@ -550,6 +566,7 @@ export class Vehicle {
             dt,
           },
         );
+        brakeApplied += Math.max(0, w.wheel.appliedBrake - handbrakeTorque);
         fx += w.force.longitudinal * Math.cos(snap.heading + w.steerAngle) - w.force.lateral * Math.sin(snap.heading + w.steerAngle);
         fy += w.force.longitudinal * Math.sin(snap.heading + w.steerAngle) + w.force.lateral * Math.cos(snap.heading + w.steerAngle);
         // Torque must use the contact force in the *car* frame: the wheel
@@ -583,6 +600,15 @@ export class Vehicle {
         yawTorque += -Math.sign(rawInput.steer) * s.mass * 0.5 * Math.abs(u0);
       }
     }
+    // ABS and traction braking reduce the pedal torque at the tyres; show that
+    // reduced amount as the blue "in physics" mark on the brake bar.
+    if (brake > 0.02 && brakeCommanded > 0) {
+      this.lastEffectiveInput.brake = clamp01(brake * (brakeApplied / brakeCommanded));
+    }
+    // Traction control and drift limiting scale the drive torque as well.
+    this.lastEffectiveInput.throttle = throttle
+      * fade(1, assistOut.tractionScale, assistOut.traction)
+      * assistOut.driftDrive;
 
     // --- 8: vertical body dynamics: heave, pitch and roll ---------------
     let fz = 0;

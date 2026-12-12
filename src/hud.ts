@@ -311,7 +311,7 @@ export class Hud {
     this.els.steerRotor.setAttribute('transform', `rotate(${rawAngle} 50 50)`);
     this.els.steerRaw.setAttribute('transform', `rotate(${rawAngle} 50 50)`);
     const corrected = Math.abs(e.steer - r.steer) > 0.015;
-    this.els.steerEff.style.display = corrected ? '' : 'none';
+    this.els.steerEff.style.opacity = corrected ? '1' : '0';
     if (corrected) this.els.steerEff.setAttribute('transform', `rotate(${effAngle} 50 50)`);
 
     const pedal = (fill: HTMLElement, mark: HTMLElement, rawValue: number, effValue: number) => {

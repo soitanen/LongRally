@@ -158,7 +158,8 @@ body {
 
 .steer-mark.eff {
   stroke: #54d97b;
-  display: none;
+  opacity: 0;
+  transition: opacity 0.12s linear;
 }
 
 .pedals {

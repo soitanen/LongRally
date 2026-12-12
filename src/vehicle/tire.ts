@@ -136,6 +136,11 @@ export class TireWheel {
   hasOwnSpin = false;
 
   private brakeTorqueApplied = 0;
+
+  /** Brake torque left after ABS, for HUD diagnostics (handbrake included). */
+  get appliedBrake(): number {
+    return this.brakeTorqueApplied;
+  }
   private longitudinalPeakSlip = 0.15;
   private lateralPeakSlip = Math.tan(6 * Math.PI / 180);
   private longitudinalPeakGrip = 1;
