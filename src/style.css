@@ -69,6 +69,8 @@ body {
   position: absolute;
   left: 18px;
   top: 120px;
+  /* #hud itself has pointer-events: none — re-enable for this control panel. */
+  pointer-events: auto;
   width: 268px;
   padding: 8px 10px 9px;
   border: 1px solid var(--line);
