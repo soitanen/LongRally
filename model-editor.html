@@ -301,6 +301,7 @@ function buildPalette() {
 }
 
 function setFaceColor(faceIndex, hex) {
+  if (!colorAttr) return;
   faceHex[faceIndex] = hex;
   const c = new THREE.Color(hex);
   const a = colorAttr.array;
@@ -321,6 +322,7 @@ function paintFace(faceIndex, hex) {
 }
 
 function hitFace(event) {
+  if (!paintMesh) return null;
   const rect = canvas.getBoundingClientRect();
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
