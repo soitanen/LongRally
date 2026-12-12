@@ -106,8 +106,6 @@ function componentBBox(list) {
 
 const bodyTris = [];
 const glassTris = [];
-const rearGlassTris = [];
-const quarterGlassTris = [];
 const headlightTris = [];
 const taillightTris = [];
 const tailAmberTris = [];
@@ -125,32 +123,16 @@ for (const list of componentTris.values()) {
 
   // windscreen (two glass layers)
   if ((n === 792 || n === 268) && b.y0 > -20 && b.y1 < 30 && b.z0 > 360) { glassTris.push(...list); continue; }
-  // rear hatch glass
-  if (n === 2488 && b.y0 < -40 && b.y1 < -35 && b.z0 > 365) { rearGlassTris.push(...list); continue; }
-  // rear quarter windows
-  if (n === 6124 && b.y0 < -70 && b.z0 > 360) { quarterGlassTris.push(...list); continue; }
   // headlight lenses
   if (n === 2934 && b.y0 > 55 && b.z0 > 345) { headlightTris.push(...list); continue; }
-  // rear bumper: split off the two taillight lenses
-  if (n === 3754 && b.y1 < -55 && b.z0 > 335) {
-    for (const t of list) {
-      let x = 0, y = 0, z = 0;
-      for (let k = 0; k < 3; k++) {
-        const vi = stlIndex[t + k] * 3;
-        x += stlVerts[vi]; y += stlVerts[vi + 1]; z += stlVerts[vi + 2];
-      }
-      x /= 3; y /= 3; z /= 3;
-      if (Math.abs(x) > 14 && y < -69 && z > 348 && z < 362) taillightTris.push(t);
-      else bodyTris.push(t);
-    }
-    continue;
-  }
-  // small amber lenses in the rear bumper
+  // vertical taillights on the rear pillars
+  if (n === 6124 && b.y0 < -70 && b.z0 > 355) { taillightTris.push(...list); continue; }
+  // small amber lenses low in the rear bumper
   if (n === 230 && b.y0 < -70 && b.z0 > 345) { tailAmberTris.push(...list); continue; }
 
   bodyTris.push(...list);
 }
-console.log(`source tris ${triCount}; body ${bodyTris.length / 3}; windscreen ${glassTris.length / 3}; rear glass ${rearGlassTris.length / 3}; headlights ${headlightTris.length / 3}`);
+console.log(`source tris ${triCount}; body ${bodyTris.length}; windscreen ${glassTris.length}; headlights ${headlightTris.length}`);
 console.log(`removed wheels ${removedWheels / 3}, interior ${removedInterior / 3}, antenna ${removedAntenna / 3}`);
 
 // --- simplification -------------------------------------------------------
@@ -195,10 +177,8 @@ async function simplify(triList, targetTris, label) {
 
 const bodyGeo = await simplify(bodyTris, TARGET_BODY, 'body');
 const glassGeo = await simplify(glassTris, 220, 'windscreen');
-const rearGlassGeo = await simplify(rearGlassTris, 140, 'rear glass');
-const quarterGlassGeo = await simplify(quarterGlassTris, 180, 'quarter glass');
 const headlightGeo = await simplify(headlightTris, 260, 'headlights');
-const taillightGeo = await simplify(taillightTris, 160, 'taillights');
+const taillightGeo = await simplify(taillightTris, 220, 'taillights');
 const tailAmberGeo = await simplify(tailAmberTris, 50, 'tail amber');
 
 // --- classify and group ---------------------------------------------------
@@ -241,6 +221,8 @@ function addGeometry(geo, colorFn) {
 
 function bodyColor(x, y, z, nx, ny, nz) {
   const ay = Math.abs(y);
+  // rear hatch glass
+  if (x < -0.90 && x > -1.86 && z > 0.89 && z < 1.39 && ay < 0.63 && nx < -0.04) return 'glassRear';
   // side windows, with body-coloured A/B/C pillars between the x bands
   if (z > 0.86 && z < 1.38 && ay > 0.50 && Math.abs(ny) > 0.38) {
     if (x > -0.22 && x < 0.60) return 'glass';
@@ -254,8 +236,6 @@ function bodyColor(x, y, z, nx, ny, nz) {
 
 addGeometry(bodyGeo, bodyColor);
 addGeometry(glassGeo, () => 'glass');
-addGeometry(rearGlassGeo, () => 'glassRear');
-addGeometry(quarterGlassGeo, () => 'glassRear');
 addGeometry(headlightGeo, () => 'lightFront');
 addGeometry(taillightGeo, () => 'lightRear');
 addGeometry(tailAmberGeo, () => 'amber');
