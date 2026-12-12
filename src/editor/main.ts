@@ -1358,6 +1358,9 @@ function bindUi(): void {
   });
   canvas3d.addEventListener('pointerup', () => { lookDrag = null; });
   canvas3d.addEventListener('pointercancel', () => { lookDrag = null; });
+  window.addEventListener('pointerup', () => { lookDrag = null; });
+  canvas3d.addEventListener('contextmenu', (event) => event.preventDefault());
+  canvas3d.addEventListener('auxclick', (event) => event.preventDefault());
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
