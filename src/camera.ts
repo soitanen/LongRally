@@ -1,4 +1,4 @@
-import { clamp, damp, hypot } from './math';
+import { clamp, damp } from './math';
 import type { CarState } from './physics';
 
 export interface Camera {
@@ -49,13 +49,10 @@ function normalizeAngle(a: number): number {
 }
 
 export function desiredViewHeading(car: CarState): number {
-  const speed = hypot(car.vx, car.vy);
-  const cos = Math.cos(car.heading);
-  const sin = Math.sin(car.heading);
-  const forwardSpeed = car.vx * cos + car.vy * sin;
-  // Below 5 km/h (1.39 m/s) or while reversing, keep heading so direction stays stable.
-  if (speed < 1.4 || forwardSpeed < 0.6) return car.heading;
-  return Math.atan2(car.vy, car.vx);
+  // Always chase the car's nose, not its velocity vector. Following velocity
+  // makes the camera swing around during a slide or a reversal, which reads as
+  // the camera driving backwards even though the car is moving forward.
+  return car.heading;
 }
 
 export function updateCamera(camera: Camera, car: CarState, speed: number, dt: number, focusZ = 0): void {
@@ -75,7 +72,7 @@ export function updateCamera(camera: Camera, car: CarState, speed: number, dt: n
   camera.z = damp(camera.z, focusZ, 6, dt);
 
   // Slight speed effects (kept subtle for prototype).
-  camera.distance = damp(camera.distance, 15.5 + clamp(speed * 0.06, 0, 3.5), 2.0, dt);
+  camera.distance = damp(camera.distance, 15.5 + clamp(speed * 0.02, 0, 1.2), 2.0, dt);
   camera.height = damp(camera.height, 8.2 + clamp(speed * 0.015, 0, 1.2), 2.0, dt);
   camera.pitch = damp(camera.pitch, 0.50 - clamp(speed * 0.0012, 0, 0.05), 1.5, dt);
 
