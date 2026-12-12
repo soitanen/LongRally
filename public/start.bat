@@ -13,6 +13,15 @@ where node >nul 2>nul && (
   )
 )
 
+REM Auto-generate tracks/manifest.json from every *.longrally-track.json in tracks/.
+where node >nul 2>nul && (
+  node "%~dp0update-tracks-manifest.mjs" >nul 2>nul
+) || (
+  where powershell >nul 2>nul && (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update-tracks-manifest.ps1" >nul 2>nul
+  )
+)
+
 where py >nul 2>nul && (set PY=py) || (where python >nul 2>nul && (set PY=python) || (set PY=))
 if not "%PY%"=="" (
   echo Long Rally: http://localhost:%PORT%/

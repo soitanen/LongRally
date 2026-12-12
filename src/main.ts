@@ -292,7 +292,9 @@ async function loadBundledTracks(): Promise<BundledTrack[]> {
   // so bundled tracks only load when the game is served via http (start.bat / dev server).
   if (location.protocol === 'file:') return [];
   const base = new URL('./tracks/', location.href);
-  const names = new Set<string>(['my-track.longrally-track.json', 'track.longrally-track.json']);
+  // start.bat regenerates manifest.json from the folder on every launch,
+  // exactly like cars/manifest.json. No probing of hardcoded names.
+  const names = new Set<string>();
   try {
     const r = await fetch(new URL('manifest.json', base), { cache: 'no-store' });
     if (r.ok) {
@@ -303,17 +305,7 @@ async function loadBundledTracks(): Promise<BundledTrack[]> {
         else if (item && typeof item === 'object' && typeof (item as any).file === 'string') names.add((item as any).file);
       }
     }
-  } catch { /* no manifest - that's fine */ }
-
-  // Also look for any *.longrally-track.json already present by probing known name patterns is not possible
-  // without a directory listing; manifest lists the files. Also try to discover via a simple index.txt.
-  try {
-    const r = await fetch(new URL('index.txt', base), { cache: 'no-store' });
-    if (r.ok) {
-      const txt = await r.text();
-      for (const line of txt.split(/\r?\n/)) { const n=line.trim(); if (n && !n.startsWith('#')) names.add(n); }
-    }
-  } catch { /* ignore */ }
+  } catch { /* no manifest - no bundled tracks */ }
 
   const out: BundledTrack[] = [];
   for (const name of names) {
