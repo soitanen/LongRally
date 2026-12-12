@@ -184,8 +184,10 @@ function updateFly(dt: number): void {
   const forward = flyKeys.has('KeyW') ? 1 : flyKeys.has('KeyS') ? -1 : 0;
   const right = flyKeys.has('KeyD') ? 1 : flyKeys.has('KeyA') ? -1 : 0;
   const up = flyKeys.has('KeyE') ? 1 : flyKeys.has('KeyC') ? -1 : 0;
-  freeCam.x += (Math.cos(freeCam.yaw) * forward + Math.sin(freeCam.yaw) * right) * speed;
-  freeCam.z += (Math.sin(freeCam.yaw) * forward - Math.cos(freeCam.yaw) * right) * speed;
+  // threeZ is screen-right, so strafe uses the camera's right vector
+  // (-sin(yaw), cos(yaw)), not its mirror.
+  freeCam.x += (Math.cos(freeCam.yaw) * forward - Math.sin(freeCam.yaw) * right) * speed;
+  freeCam.z += (Math.sin(freeCam.yaw) * forward + Math.cos(freeCam.yaw) * right) * speed;
   freeCam.y = clamp(freeCam.y + up * speed, -50, 600);
 }
 
