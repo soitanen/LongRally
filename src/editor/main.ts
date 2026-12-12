@@ -730,6 +730,10 @@ function drawHeightLabels(): void {
 
 function drawAreas(): void {
   const c = ctx!;
+  c.save();
+  c.translate(viewW / 2, viewH / 2);
+  c.scale(cam.zoom, cam.zoom);
+  c.translate(-cam.x, -cam.y);
   const drawPoly = (points: Array<{x:number;y:number}>, fill: string, stroke: string) => {
     if (points.length < 2) return;
     c.beginPath();
@@ -747,12 +751,22 @@ function drawAreas(): void {
   }
   if (pendingPolygon && pendingPolygon.length) {
     drawPoly(pendingPolygon, 'rgba(255,255,255,0.08)', '#ffffff');
+    c.fillStyle = '#fff';
+    for (const p of pendingPolygon) {
+      c.beginPath();
+      c.arc(p.x, p.y, 5 / cam.zoom, 0, Math.PI * 2);
+      c.fill();
+    }
   }
+  c.restore();
 }
 
 function drawProps(): void {
   const c = ctx!;
   c.save();
+  c.translate(viewW / 2, viewH / 2);
+  c.scale(cam.zoom, cam.zoom);
+  c.translate(-cam.x, -cam.y);
   c.font = `${Math.max(10, 12 / cam.zoom)}px sans-serif`;
   c.textAlign = 'center';
   c.textBaseline = 'middle';
@@ -1404,13 +1418,10 @@ function bindUi(): void {
       return;
     }
     if (event.button !== 0) return;
-    if (
-      state.tool !== 'house' && state.tool !== 'spectator' && state.tool !== 'car' &&
-      state.tool !== 'forest' && state.tool !== 'field'
-    ) return;
     const rect = canvas3d.getBoundingClientRect();
     const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+    // Selection works with any tool: click directly on an existing object.
     const picked = renderer3d?.pickProp(nx, ny);
     if (picked !== null && picked !== undefined) {
       selectedProp = picked;
@@ -1419,6 +1430,10 @@ function bindUi(): void {
       canvas3d.setPointerCapture(event.pointerId);
       return;
     }
+    if (
+      state.tool !== 'house' && state.tool !== 'spectator' && state.tool !== 'car' &&
+      state.tool !== 'forest' && state.tool !== 'field'
+    ) return;
     const hit = renderer3d?.pickGround(nx, ny);
     if (!hit) return;
     const px = hit.x / Math.max(0.001, state.scale);
@@ -1438,6 +1453,7 @@ function bindUi(): void {
         prop.y = hit.y / Math.max(0.001, state.scale);
         state.dirty = true;
         propsDirty = true;
+        syncPropEditor();
       }
       return;
     }
@@ -1516,6 +1532,12 @@ function syncPropEditor(): void {
   set('prop-sz', p?.scaleZ ?? 1);
   set('prop-heading', p?.heading ?? 0);
   (document.getElementById('prop-panel') as HTMLElement | null)?.classList.toggle('inactive', !p);
+  const scale = Math.max(0.001, state.scale);
+  const props = state.props.map((item) => ({
+    x: item.x * scale, y: item.y * scale, s: 0, kind: item.kind, size: item.size,
+    seed: 0, heading: item.heading, scaleX: item.scaleX, scaleY: item.scaleY, scaleZ: item.scaleZ,
+  }));
+  renderer3d?.setSelectedProp(props, selectedProp);
 }
 
 function applyPropEdit(): void {

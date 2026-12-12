@@ -52,6 +52,7 @@ export class Renderer {
   private grid: THREE.LineSegments | null = null;
   private propsGroup: THREE.Group | null = null;
   private currentTrack: Track | null = null;
+  private selectionBox: THREE.LineSegments | null = null;
   private resizeToCanvas: boolean;
 
   constructor(canvas: HTMLCanvasElement, options: { resizeToCanvas?: boolean } = {}) {
@@ -171,6 +172,29 @@ export class Renderer {
     this.scene.add(this.world);
     this.gravel.reset();
     this.traffic.clear();
+  }
+
+  /** Editor: wireframe marker around the currently selected prop. */
+  setSelectedProp(props: Track['props'], index: number | null): void {
+    if (!this.scene) return;
+    if (this.selectionBox) {
+      this.scene.remove(this.selectionBox);
+      this.selectionBox.geometry.dispose();
+      this.selectionBox = null;
+    }
+    if (index === null || !props[index] || !this.currentTrack) return;
+    const p = props[index];
+    const h = terrainHeightAt(this.currentTrack, p.x, p.y);
+    const s = Math.max(0.5, p.size);
+    const sx = s * (p.scaleX ?? 1) * (p.kind === 'house' ? 4 : 3);
+    const sy = s * (p.scaleY ?? 1) * (p.kind === 'house' ? 7 : p.kind === 'spectator' ? 2.5 : 2.5);
+    const sz = s * (p.scaleZ ?? 1) * (p.kind === 'house' ? 3.5 : 2.5);
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx, sy, sz));
+    const box = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xffcc33 }));
+    box.position.set(p.x, h + sy / 2, p.y);
+    box.rotation.y = -(p.heading ?? 0);
+    this.selectionBox = box;
+    this.scene.add(box);
   }
 
   /** Fast path for the editor: rebuild only placed objects, keep terrain/trees. */
