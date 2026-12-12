@@ -337,7 +337,9 @@ export class Renderer {
     }
   }
 
-  update(dt: number, car: CarState, _query?: unknown, _surface?: DrivingSurface, _onRoad?: boolean): void {
+  update(dt: number, car: CarState, _query?: unknown, surface?: DrivingSurface, _onRoad?: boolean): void {
+    // Tarmac has no loose gravel to throw up.
+    if (surface === 'tarmac') return;
     this.spawnGravelFromCar(car, dt);
   }
 
