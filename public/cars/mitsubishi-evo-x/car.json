@@ -2,6 +2,7 @@
   "id": "mitsubishi-evo-x",
   "name": "Mitsubishi Lancer Evo X",
   "drivetrain": "awd",
+  "differential": { "front": "open", "rear": "lsd", "lsdStrength": 0.5 },
   "mass": 1540,
   "wheelbase": 2.65,
   "frontAxle": 1.3,

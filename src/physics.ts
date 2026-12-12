@@ -82,6 +82,8 @@ export interface CarSpec {
   cornerStiffnessRear: number;
   handbrakeGrip: number;
   handbrakeStiffness: number;
+  /** Optional differential configuration from car.json. */
+  differential?: { front?: string; rear?: string; lsdStrength?: number };
   /** Optional Vehicle Fundamentals settings block from car.json. */
   vehicle?: unknown;
 }
@@ -98,6 +100,7 @@ export interface CarDef {
 export const VAZ_21053: CarSpec = {
   name: 'ВАЗ-21053',
   drivetrain: 'rwd',
+  differential: { front: 'open', rear: 'open' },
   mass: 1060,
   wheelbase: 2.424,
   frontAxle: 1.13,
@@ -143,6 +146,7 @@ export const VAZ_21053: CarSpec = {
 export const LADA_KALINA_RALLY: CarSpec = {
   name: 'Lada Kalina Rally',
   drivetrain: 'fwd',
+  differential: { front: 'lsd', rear: 'open', lsdStrength: 0.5 },
   mass: 1080,
   wheelbase: 2.47,
   frontAxle: 1.15,
@@ -188,6 +192,7 @@ export const LADA_KALINA_RALLY: CarSpec = {
 export const MITSUBISHI_EVO_X: CarSpec = {
   name: 'Mitsubishi Lancer Evo X',
   drivetrain: 'awd',
+  differential: { front: 'open', rear: 'lsd', lsdStrength: 0.5 },
   mass: 1540,
   wheelbase: 2.65,
   frontAxle: 1.30,

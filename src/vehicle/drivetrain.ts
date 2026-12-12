@@ -155,15 +155,17 @@ export function splitAxleTorque(
   leftAngular: number,
   rightAngular: number,
   hasOwnSpin: boolean,
+  diffType: 'open' | 'lsd' | 'welded',
 ): [number, number] {
   const left = torque * 0.5;
   const right = torque * 0.5;
-  // A limited-slip differential only transfers torque while a wheel is
-  // actually spinning on its own; locked/rolling axles stay open.
-  if (limitedSlip <= 0 || !hasOwnSpin) return [left, right];
+  // Open always splits evenly. LSD couples the wheels only once one spins;
+  // welded behaves like a fully locked clutch.
+  if (diffType === 'open' || limitedSlip <= 0 || (diffType === 'lsd' && !hasOwnSpin)) return [left, right];
+  const strength = diffType === 'welded' ? 1 : limitedSlip;
   const direction = torque >= 0 ? 1 : -1;
   const difference = (leftAngular - rightAngular) * direction;
-  const transfer = limitedSlip * Math.abs(torque) * 0.5 * clamp(difference / 2, -1, 1);
+  const transfer = strength * Math.abs(torque) * 0.5 * clamp(difference / 2, -1, 1);
   return [left - transfer * direction, right + transfer * direction];
 }
 

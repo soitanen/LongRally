@@ -2,6 +2,7 @@
   "id": "vaz-21053",
   "name": "ВАЗ-21053",
   "drivetrain": "rwd",
+  "differential": { "front": "open", "rear": "open" },
   "mass": 1060,
   "wheelbase": 2.424,
   "frontAxle": 1.13,

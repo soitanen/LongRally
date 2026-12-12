@@ -2,6 +2,7 @@
   "id": "lada-kalina-rally",
   "name": "Lada Kalina Rally 1600",
   "drivetrain": "fwd",
+  "differential": { "front": "lsd", "rear": "open", "lsdStrength": 0.5 },
   "mass": 1080,
   "wheelbase": 2.47,
   "frontAxle": 1.15,

@@ -37,6 +37,8 @@ export interface AxleSettings {
   driveShare: number;
   /** 0 = open, 0.5 = limited slip. */
   limitedSlip: number;
+  /** open / lsd / welded. */
+  diffType: 'open' | 'lsd' | 'welded';
   /** Brake torque share on this axle. */
   brakeShare: number;
   /** Handbrake torque share on this axle. */
@@ -198,7 +200,18 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     // peak, which locks the axle and kills its lateral grip.
     brakes: 1,
   };
+  const diffConfig = (spec as CarSpec).differential ?? {};
+  const lsdStrength = clamp(Number(diffConfig.lsdStrength ?? 0.5), 0, 1);
+  const axleDiff = (position: number): { type: AxleSettings['diffType']; strength: number } => {
+    const raw = position > 0 ? diffConfig.front : diffConfig.rear;
+    const type = raw === 'lsd' || raw === 'welded' ? raw : 'open';
+    return { type, strength: type === 'open' ? 0 : type === 'welded' ? 1 : lsdStrength };
+  };
   const makeAxle = (position: number, driveShare: number, brakeShare: number, handbrakeShare: number): AxleSettings => ({
+    ...((() => {
+      const d = axleDiff(position);
+      return { diffType: d.type, limitedSlip: d.strength };
+    })()),
     position,
     trackWidth,
     mountHeight,

@@ -303,6 +303,7 @@ function normalizeCarSpec(raw: any, fallback: CarSpec, name: string): CarSpec {
     handbrakeGrip: asNumber(raw?.handbrakeGrip, fallback.handbrakeGrip),
     handbrakeStiffness: asNumber(raw?.handbrakeStiffness, fallback.handbrakeStiffness),
     // Optional Vehicle Fundamentals override block, consumed by the facade.
+    differential: raw?.differential && typeof raw.differential === 'object' ? raw.differential : undefined,
     vehicle: raw?.vehicle && typeof raw.vehicle === 'object' ? raw.vehicle : undefined,
   } as CarSpec & { vehicle?: unknown };
 }

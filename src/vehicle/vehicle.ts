@@ -468,6 +468,7 @@ export class Vehicle {
         axleWheels[0]?.wheel.shownAngularVelocity ?? 0,
         axleWheels[1]?.wheel.shownAngularVelocity ?? 0,
         axleWheels.some((w) => w.wheel.hasOwnSpin),
+        axle.diffType,
       );
       const wheelInertia = driveOut.inertia * (bothSpinning(axleWheels) ? 0.5 : 0.25);
       const brakeTorque = s.maxBrakeTorque * brake * axle.brakeShare;
@@ -559,6 +560,17 @@ export class Vehicle {
         const contactH = Math.max(0.01, snap.z + s.com.z - w.groundSample.height);
         pitchTire += contactH * fxCar;
         rollTire += contactH * fyCar;
+      }
+      // Welded axle: both wheels are locked together, so in a bend the inner
+      // wheel is forced to scrub instead of rotating freely.
+      if (axle.diffType === 'welded' && axleWheels.length === 2) {
+        const a = axleWheels[0].wheel;
+        const b = axleWheels[1].wheel;
+        const avg = (a.angularVelocity + b.angularVelocity) * 0.5;
+        a.angularVelocity = avg;
+        b.angularVelocity = avg;
+        a.shownAngularVelocity = avg;
+        b.shownAngularVelocity = avg;
       }
       if (reverseSpin && isRearAxle) {
         // Reversing rotates the car opposite to the steering input.

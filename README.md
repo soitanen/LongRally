@@ -145,6 +145,11 @@ public/cars/my-car/
 - `handbrakeGrip/handbrakeStiffness` — поведение ручника.
 - `torqueCurve` — массив точек `[rpm, torqueNm]` (момент двигателя).
 - `engineBraking` — массив точек `[rpm, brakingNmLike]` (торможение двигателем).
+- `differential` — тип дифференциала по осям: `open`, `lsd` или `welded`; `lsdStrength` (0..1) — жёсткость LSD. Пример:
+  ```json
+  "differential": { "front": "open", "rear": "lsd", "lsdStrength": 0.5 }
+  ```
+  Открытый всегда делит момент 50/50; LSD подключается только при пробуксовке колеса; сваренный жёстко связывает скорости колёс (внутреннее колесо скребёт в повороте). В комплекте: ВАЗ-21053 — открытый, Kalina Rally — LSD спереди, Evo X — LSD сзади.
 
 Рекомендации:
 - `torqueCurve` и `engineBraking` должны быть отсортированы по RPM.
