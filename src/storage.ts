@@ -3,6 +3,11 @@ export interface GhostFrame {
   x: number;
   y: number;
   h: number;
+  /** Optional body pose captured for the post-stage replay. */
+  z?: number;
+  pitch?: number;
+  roll?: number;
+  steer?: number;
 }
 
 export interface BestRecord {

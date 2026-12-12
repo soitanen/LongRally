@@ -129,6 +129,9 @@ interface ReplayPose {
   y: number;
   z: number;
   heading: number;
+  pitch: number;
+  roll: number;
+  steer: number;
 }
 
 interface ReplayState {
@@ -152,7 +155,9 @@ function stopReplay(): void {
 
 function replayPoseAt(t: number, trackRef: Track): ReplayPose {
   const frames = recording;
-  if (!frames.length) return { x: car.x, y: car.y, z: car.z, heading: car.heading };
+  if (!frames.length) {
+    return { x: car.x, y: car.y, z: car.z, heading: car.heading, pitch: car.pitch, roll: car.roll, steer: car.steer };
+  }
   let i = 0;
   while (i < frames.length - 2 && frames[i + 1].t < t) i++;
   const a = frames[i];
@@ -161,7 +166,20 @@ function replayPoseAt(t: number, trackRef: Track): ReplayPose {
   const k = Math.max(0, Math.min(1, (t - a.t) / span));
   const x = a.x + (b.x - a.x) * k;
   const y = a.y + (b.y - a.y) * k;
-  return { x, y, z: terrainHeightAt(trackRef.terrain, x, y), heading: a.h + (b.h - a.h) * k };
+  return {
+    x,
+    y,
+    z: (() => {
+      if (a.z === undefined && b.z === undefined) return terrainHeightAt(trackRef.terrain, x, y);
+      const za = a.z ?? b.z ?? 0;
+      const zb = b.z ?? za;
+      return za + (zb - za) * k;
+    })(),
+    heading: a.h + (b.h - a.h) * k,
+    pitch: (a.pitch ?? 0) + ((b.pitch ?? a.pitch ?? 0) - (a.pitch ?? 0)) * k,
+    roll: (a.roll ?? 0) + ((b.roll ?? a.roll ?? 0) - (a.roll ?? 0)) * k,
+    steer: (a.steer ?? 0) + ((b.steer ?? a.steer ?? 0) - (a.steer ?? 0)) * k,
+  };
 }
 
 function pickReplayCamera(trackRef: Track, pose: ReplayPose): { x: number; y: number; z: number } {
@@ -794,7 +812,7 @@ function crossStartLine(): void {
   elapsed = 0;
   splits = [];
   nextCp = 0;
-  recording = [{ t: 0, x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3) }];
+  recording = [{ t: 0, x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3) }];
   recordTimer = 0.12;
   ghostIndex = 0;
   hud.clearSplitInfo();
@@ -802,7 +820,7 @@ function crossStartLine(): void {
 
 function finishRun(): void {
   if (!track) return;
-  recording.push({ t: round(elapsed, 2), x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3) });
+  recording.push({ t: round(elapsed, 2), x: round(car.x, 2), y: round(car.y, 2), h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3) });
   const previousBest = best;
   const newBest = !best || elapsed < best.time;
   const record: BestRecord = {
@@ -1020,7 +1038,7 @@ function recordGhost(dt: number): void {
     t: round(elapsed, 2),
     x: round(car.x, 2),
     y: round(car.y, 2),
-    h: round(car.heading, 3),
+    h: round(car.heading, 3), z: round(car.z, 3), pitch: round(car.pitch, 4), roll: round(car.roll, 4), steer: round(car.steer, 3),
   });
 }
 
@@ -1161,7 +1179,9 @@ function render(): void {
         y: replay.pose.y,
         z: replay.pose.z,
         heading: replay.pose.heading,
-        steer: 0,
+        pitch: replay.pose.pitch,
+        roll: replay.pose.roll,
+        steer: replay.pose.steer,
         vx: 0,
         vy: 0,
         vz: 0,
@@ -1442,3 +1462,4 @@ Object.assign(window, {
     },
   },
 });
+
