@@ -14,7 +14,10 @@ const COAST_RATE = 2600;
 const IDLE_RETURN_RATE = 1800;
 const CLUTCH_RELEASE_FACTOR = 1.25;
 const LIMITER_BAND = 250;
-/** Generous tolerance so a slow rollback can still be driven out forwards. */
+/**
+ * Intentional deviation from the spec's 1 m/s: the game lets you brake a
+ * rollback with the throttle up to 3 m/s before engaging first gear.
+ */
 const DIRECTION_CHANGE_SPEED = 3;
 const FULL_ENGINE_BRAKE_SHARE = 0.9;
 
@@ -151,10 +154,13 @@ export function splitAxleTorque(
   limitedSlip: number,
   leftAngular: number,
   rightAngular: number,
+  hasOwnSpin: boolean,
 ): [number, number] {
   const left = torque * 0.5;
   const right = torque * 0.5;
-  if (limitedSlip <= 0) return [left, right];
+  // A limited-slip differential only transfers torque while a wheel is
+  // actually spinning on its own; locked/rolling axles stay open.
+  if (limitedSlip <= 0 || !hasOwnSpin) return [left, right];
   const direction = torque >= 0 ? 1 : -1;
   const difference = (leftAngular - rightAngular) * direction;
   const transfer = limitedSlip * Math.abs(torque) * 0.5 * clamp(difference / 2, -1, 1);

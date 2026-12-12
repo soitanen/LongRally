@@ -420,8 +420,9 @@ export class Vehicle {
       const [leftT, rightT] = splitAxleTorque(
         axleTorque,
         axle.limitedSlip,
-        axleWheels[0]?.wheel.angularVelocity ?? 0,
-        axleWheels[1]?.wheel.angularVelocity ?? 0,
+        axleWheels[0]?.wheel.shownAngularVelocity ?? 0,
+        axleWheels[1]?.wheel.shownAngularVelocity ?? 0,
+        axleWheels.some((w) => w.wheel.hasOwnSpin),
       );
       const brakeTorque = s.maxBrakeTorque * brake * axle.brakeShare;
       const handbrakeTorque = s.maxHandbrakeTorque * assistOut.handbrake * axle.handbrakeShare;
