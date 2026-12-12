@@ -155,29 +155,24 @@
           <section class="panel" id="prop-panel">
             <h3>Выделенный объект <span id="prop-kind" class="row-label">—</span></h3>
             <label class="row range-row">
-              <span class="row-label">Размер</span>
-              <input id="prop-size" type="range" min="0.4" max="4" step="0.1" value="1" />
-              <b id="prop-size-val">1.0</b>
+              <span class="row-label">Длина</span>
+              <input id="prop-len" type="range" min="0.5" max="24" step="0.1" value="6" />
+              <b id="prop-len-val">6.0 м</b>
             </label>
             <label class="row range-row">
-              <span class="row-label">Длина X</span>
-              <input id="prop-sx" type="range" min="0.3" max="3" step="0.1" value="1" />
-              <b id="prop-sx-val">1.0</b>
+              <span class="row-label">Высота</span>
+              <input id="prop-height" type="range" min="0.5" max="16" step="0.1" value="4" />
+              <b id="prop-height-val">4.0 м</b>
             </label>
             <label class="row range-row">
-              <span class="row-label">Высота Y</span>
-              <input id="prop-sy" type="range" min="0.3" max="3" step="0.1" value="1" />
-              <b id="prop-sy-val">1.0</b>
-            </label>
-            <label class="row range-row">
-              <span class="row-label">Ширина Z</span>
-              <input id="prop-sz" type="range" min="0.3" max="3" step="0.1" value="1" />
-              <b id="prop-sz-val">1.0</b>
+              <span class="row-label">Ширина</span>
+              <input id="prop-width" type="range" min="0.5" max="24" step="0.1" value="5" />
+              <b id="prop-width-val">5.0 м</b>
             </label>
             <label class="row range-row">
               <span class="row-label">Поворот</span>
-              <input id="prop-heading" type="range" min="-3.14" max="3.14" step="0.05" value="0" />
-              <b id="prop-heading-val">0.00</b>
+              <input id="prop-heading" type="range" min="-180" max="180" step="1" value="0" />
+              <b id="prop-heading-val">0°</b>
             </label>
             <div class="row" style="gap:8px; margin-top:8px;">
               <button id="prop-delete" class="ghost" type="button">Удалить объект</button>

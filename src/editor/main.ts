@@ -1323,7 +1323,7 @@ function bindUi(): void {
   byId('btn-undo').addEventListener('click', undo);
   byId('btn-redo').addEventListener('click', redo);
   byId('btn-fit').addEventListener('click', fitView);
-  for (const id of ['prop-size', 'prop-sx', 'prop-sy', 'prop-sz', 'prop-heading']) {
+  for (const id of ['prop-len', 'prop-height', 'prop-width', 'prop-heading']) {
     document.getElementById(id)?.addEventListener('input', applyPropEdit);
   }
   byId('prop-delete').addEventListener('click', () => {
@@ -1437,12 +1437,38 @@ function bindUi(): void {
     }
     if (
       state.tool !== 'house' && state.tool !== 'spectator' && state.tool !== 'car' &&
-      state.tool !== 'forest' && state.tool !== 'field'
+      state.tool !== 'forest' && state.tool !== 'field' &&
+      state.tool !== 'terrain' && state.tool !== 'trace'
     ) return;
     const hit = renderer3d?.pickGround(nx, ny);
     if (!hit) return;
     const px = hit.x / Math.max(0.001, state.scale);
     const py = hit.y / Math.max(0.001, state.scale);
+
+    if (state.tool === 'terrain') {
+      pushUndo();
+      const strength = event.shiftKey ? -state.brushStrength : state.brushStrength;
+      state.terrainPaint.push({
+        x: px,
+        y: py,
+        z: strength,
+        r: state.brushRadius / Math.max(0.001, state.scale),
+      });
+      state.dirty = true;
+      model3dDirty = true;
+      refreshPreview();
+      return;
+    }
+    if (state.tool === 'trace') {
+      pushUndo();
+      state.points.push({ x: px, y: py, surface: state.surface, z: 0, width: state.halfWidth * 2 });
+      state.selected = state.points.length - 1;
+      state.dirty = true;
+      model3dDirty = true;
+      refreshPreview();
+      updateSurfaceButtons();
+      return;
+    }
     if (state.tool === 'house' || state.tool === 'spectator' || state.tool === 'car') placeProp(px, py, state.tool);
     else addAreaPoint(px, py);
   });
@@ -1473,8 +1499,10 @@ function bindUi(): void {
   canvas3d.addEventListener('wheel', (event) => {
     event.preventDefault();
     const step = (event.shiftKey ? 24 : 8) * (event.deltaY > 0 ? -1 : 1);
-    freeCam.x += Math.cos(freeCam.yaw) * step;
-    freeCam.z += Math.sin(freeCam.yaw) * step;
+    // Move along the full view direction, including pitch.
+    freeCam.x += Math.cos(freeCam.pitch) * Math.cos(freeCam.yaw) * step;
+    freeCam.y += Math.sin(freeCam.pitch) * step;
+    freeCam.z += Math.cos(freeCam.pitch) * Math.sin(freeCam.yaw) * step;
   }, { passive: false });
   canvas3d.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas3d.addEventListener('auxclick', (event) => event.preventDefault());
@@ -1527,21 +1555,41 @@ function bindUi(): void {
   });
 }
 
+const PROP_BASE: Record<string, [number, number, number]> = {
+  house: [6, 4, 5],
+  spectator: [0.6, 1.7, 0.6],
+  car: [4.2, 1.5, 1.6],
+};
+
+function propDims(p: CustomProp): [number, number, number] {
+  const base = PROP_BASE[p.kind] ?? [2, 2, 2];
+  const s = p.size ?? 1;
+  return [
+    base[0] * (p.scaleX ?? 1) * s,
+    base[1] * (p.scaleY ?? 1) * s,
+    base[2] * (p.scaleZ ?? 1) * s,
+  ];
+}
+
 function syncPropEditor(): void {
   const p = selectedProp !== null ? state.props[selectedProp] : null;
   const kind = byId('prop-kind');
   kind.textContent = p ? p.kind : '—';
-  const set = (id: string, value: number) => {
+  const set = (id: string, value: number, suffix = '') => {
     const el = document.getElementById(id) as HTMLInputElement | null;
     if (el) el.value = String(value);
     const out = document.getElementById(`${id}-val`);
-    if (out) out.textContent = value.toFixed(2);
+    if (out) out.textContent = value.toFixed(1) + suffix;
   };
-  set('prop-size', p?.size ?? 1);
-  set('prop-sx', p?.scaleX ?? 1);
-  set('prop-sy', p?.scaleY ?? 1);
-  set('prop-sz', p?.scaleZ ?? 1);
-  set('prop-heading', p?.heading ?? 0);
+  const dims = p ? propDims(p) : PROP_BASE.house;
+  set('prop-len', dims[0], ' м');
+  set('prop-height', dims[1], ' м');
+  set('prop-width', dims[2], ' м');
+  const deg = Math.round(((p?.heading ?? 0) * 180) / Math.PI);
+  const headingEl = document.getElementById('prop-heading') as HTMLInputElement | null;
+  if (headingEl) headingEl.value = String(deg);
+  const headingOut = document.getElementById('prop-heading-val');
+  if (headingOut) headingOut.textContent = `${deg}°`;
   (document.getElementById('prop-panel') as HTMLElement | null)?.classList.toggle('inactive', !p);
   const scale = Math.max(0.001, state.scale);
   const props = state.props.map((item) => ({
@@ -1555,11 +1603,12 @@ function applyPropEdit(): void {
   const p = selectedProp !== null ? state.props[selectedProp] : null;
   if (!p) return;
   const val = (id: string) => Number((document.getElementById(id) as HTMLInputElement).value);
-  p.size = val('prop-size');
-  p.scaleX = val('prop-sx');
-  p.scaleY = val('prop-sy');
-  p.scaleZ = val('prop-sz');
-  p.heading = val('prop-heading');
+  const base = PROP_BASE[p.kind] ?? [2, 2, 2];
+  p.size = 1;
+  p.scaleX = val('prop-len') / base[0];
+  p.scaleY = val('prop-height') / base[1];
+  p.scaleZ = val('prop-width') / base[2];
+  p.heading = (val('prop-heading') * Math.PI) / 180;
   state.dirty = true;
   propsDirty = true;
   syncPropEditor();
