@@ -5,7 +5,7 @@ import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
 import { clamp } from '../math';
-import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildTerrainWire, terrainHeightAt } from './meshes';
+import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt } from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
 
@@ -189,14 +189,29 @@ export class Renderer {
     return { x: hit.point.x, y: hit.point.z };
   }
 
+  private disposeGroup(group: THREE.Object3D): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      const material = (mesh as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(material)) material.forEach((m) => materials.add(m));
+      else if (material) materials.add(material);
+    });
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => {
+      const map = (m as THREE.MeshBasicMaterial).map;
+      if (map) map.dispose();
+      m.dispose();
+    });
+  }
+
   setTrack(track: Track): void {
     this.track = track;
     if (this.world) {
       this.scene.remove(this.world);
-      this.world.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-      });
+      this.disposeGroup(this.world);
     }
     this.currentTrack = track;
     this.world = new THREE.Group();
@@ -205,6 +220,7 @@ export class Renderer {
     this.world.add(buildTrees(track));
     this.propsGroup = buildProps(track);
     this.world.add(this.propsGroup);
+    this.world.add(buildStageSigns(track));
     this.grid = buildTerrainWire(track);
     this.grid.visible = this.gridVisible;
     this.world.add(this.grid);
@@ -241,10 +257,7 @@ export class Renderer {
     if (!this.world || !this.currentTrack) return;
     if (this.propsGroup) {
       this.world.remove(this.propsGroup);
-      this.propsGroup.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-      });
+      this.disposeGroup(this.propsGroup);
     }
     this.propsGroup = buildProps({ ...this.currentTrack, props });
     this.world.add(this.propsGroup);

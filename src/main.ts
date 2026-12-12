@@ -54,6 +54,7 @@ import {
   type CustomTrackMeta,
 } from './custom';
 import { buildCustomRaw } from './track';
+import { aiControl, newAiMemory, type AiMemory } from './ai';
 
 type Phase = 'loading' | 'menu' | 'countdown' | 'running' | 'paused' | 'finished';
 
@@ -102,6 +103,8 @@ interface TrafficCar {
   /** Planned start offset relative to player start, seconds (negative = started earlier, ahead). */
   startOffsetSec: number;
   started: boolean;
+  /** Controller state (stall recovery) for this car. */
+  aiMemory: AiMemory;
 }
 let traffic: TrafficCar[] = [];
 
@@ -607,6 +610,7 @@ function makeTrafficForTrack(t: Track): TrafficCar[] {
       finished: false,
       startOffsetSec: off,
       started: false,
+      aiMemory: newAiMemory(),
     };
     // configure car spec by temporarily setting active def? simulateCar uses active spec global.
     // We'll store def id and apply per-sim.
@@ -623,59 +627,14 @@ function makeTrafficForTrack(t: Track): TrafficCar[] {
   return out;
 }
 
-function aiControl(t: Track, tc: TrafficCar): CarInput {
-  const s = tc.s;
-  const sm = t.samples[indexAtS(t, s)];
-  // lookahead based on speed
-  const speed = Math.hypot(tc.car.vx, tc.car.vy);
-  const look = clamp(18 + speed * 1.2, 18, 70);
-  const target = t.samples[indexAtS(t, s + look)];
-  const target2 = t.samples[indexAtS(t, s + look * 0.45)];
-  // desired heading toward target point
-  const dx = target.x - tc.car.x;
-  const dy = target.y - tc.car.y;
-  const desired = Math.atan2(dy, dx);
-  const err = wrapAngle(desired - tc.car.heading);
-  // also consider road direction a bit
-  const roadDir = Math.atan2(sm.dirY, sm.dirX);
-  const roadErr = wrapAngle(roadDir - tc.car.heading);
-  const steerCmd = clamp((err * 1.4 + roadErr * 0.35) * (1.0 + speed*0.01), -1, 1);
-
-  // curvature estimate ahead
-  let curv = 0;
-  for (let d=8; d<=55; d+=8) {
-    const a = t.samples[indexAtS(t, s + d)];
-    const b = t.samples[indexAtS(t, s + d + 8)];
-    const ha = Math.atan2(a.dirY,a.dirX);
-    const hb = Math.atan2(b.dirY,b.dirX);
-    curv = Math.max(curv, Math.abs(wrapAngle(hb-ha)));
-  }
-  // approximate onRoad by offset
-  const nx = -sm.dirY, ny = sm.dirX;
-  const offset = (tc.car.x - sm.x) * nx + (tc.car.y - sm.y) * ny;
-  const onRoad = Math.abs(offset) <= sm.halfWidth + 0.5;
-  const surf = onRoad ? sm.surface : (Math.abs(offset) < sm.halfWidth + 4 ? 'grass' : 'forest');
-  const grip = surfaceParams(surf).grip;
-  // target speed
-  let targetSpeed = (22 + grip * 18) / (1 + curv * 8.5); // m/s
-  targetSpeed = clamp(targetSpeed, 8, 42);
-  if (!onRoad) targetSpeed *= 0.65;
-  const speedErr = targetSpeed - speed;
-  let throttle = clamp(speedErr * 0.12, 0, 1);
-  let brake = clamp(-speedErr * 0.10, 0, 1);
-  // don't brake and throttle together much
-  if (brake > 0.1) throttle = Math.min(throttle, 0.15);
-  // stability
-  if (Math.abs(err) > 0.55 && speed > 18) { brake = Math.max(brake, 0.25); throttle = Math.min(throttle, 0.2); }
-  return { throttle, brake, steer: steerCmd, handbrake: Math.abs(err) > 0.9 && speed > 20 };
-}
-
 function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
   if (tc.finished || !tc.started) return;
-  // set car spec for physics globals
+  // The vehicle model reads the active spec; restore the player's car later.
   const defId = (tc as any).defId as string | undefined;
   if (defId) setActiveCar(defId);
-  const ctrl = aiControl(t, tc);
+  // The universal controller works from the car state and the centreline;
+  // the benchmark in src/aiBench.ts uses exactly the same code.
+  const ctrl = aiControl(t, tc.car, tc.s, undefined, tc.aiMemory, dt);
   const sm = t.samples[indexAtS(t, tc.s)];
   const nx = -sm.dirY, ny = sm.dirX;
   const offset = (tc.car.x - sm.x) * nx + (tc.car.y - sm.y) * ny;
@@ -686,18 +645,6 @@ function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
   simulateCar(tc.car, ctrl, grip, dt, { gradeForward });
   (tc as any).lastBrake = ctrl.brake;
   tc.s = nearestS(t, tc.car.x, tc.car.y, tc.s);
-  // keep roughly on road by soft correction
-  const sm2 = t.samples[indexAtS(t, tc.s)];
-  const nx2 = -sm2.dirY, ny2 = sm2.dirX;
-  const off2 = (tc.car.x - sm2.x) * nx2 + (tc.car.y - sm2.y) * ny2;
-  const maxOff = sm2.halfWidth + 2.5;
-  if (Math.abs(off2) > maxOff) {
-    const push = (Math.abs(off2) - maxOff) * 0.15;
-    const sign = off2 > 0 ? -1 : 1;
-    tc.car.x += nx2 * sign * push;
-    tc.car.y += ny2 * sign * push;
-    tc.car.vy *= 0.98;
-  }
   if (tc.s >= t.finishS) tc.finished = true;
 }
 
@@ -1481,6 +1428,14 @@ Object.assign(window, {
         cam: { x: camera.x, y: camera.y, z: camera.z, viewHeading: camera.viewHeading, distance: camera.distance, height: camera.height },
         assists: { ...assistToggles, ...assistParams },
         cameraMode: camera.mode,
+        traffic: traffic.map((tc) => ({
+          id: tc.id,
+          car: tc.name,
+          s: tc.s,
+          speed: speedOf(tc.car),
+          started: tc.started,
+          finished: tc.finished,
+        })),
         cameraReplay: camera.replay ? { ...camera.replay } : null,
         replay: replay
           ? { t: replay.t, rpm: replay.pose.rpm, spd: replay.pose.spd, gear: replay.pose.gear, distance: replay.distance, doppler: replay.doppler }

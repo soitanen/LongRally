@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Track } from '../track';
+import { sampleAtS, type Track } from '../track';
 
 /** World (x, height, y) mapping: game X is forward, game Z is up, game Y is screen-right. */
 export function v(x: number, z: number, y: number): THREE.Vector3 {
@@ -344,6 +344,107 @@ export function buildProps(track: Track): THREE.Group {
     body.userData.propIndices = carIndices;
     cabin.userData.propIndices = carIndices;
     group.add(body, cabin);
+  }
+  return group;
+}
+
+/** Square board side, metres (rally stage signs are about 70 cm). */
+const STAGE_SIGN_SIZE = 0.7;
+
+function stageSignTexture(background: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // White square board with a coloured circular field and a dark rim.
+  ctx.fillStyle = '#f4f4ef';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.beginPath();
+  ctx.arc(128, 128, 108, 0, Math.PI * 2);
+  ctx.fillStyle = background;
+  ctx.fill();
+  ctx.lineWidth = 13;
+  ctx.strokeStyle = '#1e1e1c';
+  ctx.stroke();
+
+  // Chequered flag, slightly skewed to suggest a flag flying from its pole.
+  ctx.save();
+  ctx.transform(1, 0, -0.34, 1, 0, 0);
+  const left = 74;
+  const top = 72;
+  const cell = 27;
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 4; col++) {
+      ctx.fillStyle = (row + col) % 2 === 0 ? '#151515' : '#ffffff';
+      ctx.fillRect(left + col * cell, top + row * cell, cell, cell);
+    }
+  }
+  ctx.restore();
+  ctx.strokeStyle = '#151515';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(182, 62);
+  ctx.lineTo(100, 196);
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Rally finish markings: a yellow chequered-flag warning about 100 m before
+ * the finish and red finish boards exactly at the finish line, one on each
+ * side of the road, facing oncoming cars.
+ */
+export function buildStageSigns(track: Track): THREE.Group {
+  const group = new THREE.Group();
+  if (!track.samples.length || track.finishS <= track.startS + 25) return group;
+
+  const warningS = Math.max(track.startS + 10, track.finishS - 100);
+  const signs: Array<{ s: number; texture: THREE.CanvasTexture }> = [
+    { s: warningS, texture: stageSignTexture('#ffdc1a') },
+    { s: track.finishS, texture: stageSignTexture('#e0281c') },
+  ];
+
+  const boardGeo = new THREE.PlaneGeometry(STAGE_SIGN_SIZE, STAGE_SIGN_SIZE);
+  const frameGeo = new THREE.BoxGeometry(STAGE_SIGN_SIZE + 0.05, STAGE_SIGN_SIZE + 0.05, 0.04);
+  const frameMat = new THREE.MeshLambertMaterial({ color: 0x30302c });
+  const legGeo = new THREE.CylinderGeometry(0.022, 0.022, 1.05, 5);
+  const legMat = new THREE.MeshLambertMaterial({ color: 0xd84432 });
+
+  for (const entry of signs) {
+    const sm = sampleAtS(track, entry.s);
+    const heading = Math.atan2(sm.dirY, sm.dirX);
+    const nx = -sm.dirY;
+    const ny = sm.dirX;
+    const offset = sm.halfWidth + 1.8;
+    for (const side of [-1, 1]) {
+      const x = sm.x + nx * offset * side;
+      const y = sm.y + ny * offset * side;
+      const sign = new THREE.Group();
+      sign.position.set(x, terrainHeightAt(track, x, y), y);
+      // Board faces back along the stage, toward the approaching car.
+      sign.rotation.y = -heading - Math.PI / 2;
+
+      const frame = new THREE.Mesh(frameGeo, frameMat);
+      frame.position.set(0, 1.02, -0.03);
+      const board = new THREE.Mesh(boardGeo, new THREE.MeshBasicMaterial({
+        map: entry.texture,
+        side: THREE.DoubleSide,
+      }));
+      board.position.set(0, 1.02, 0);
+      sign.add(frame, board);
+
+      for (const legSide of [-1, 1]) {
+        const leg = new THREE.Mesh(legGeo, legMat);
+        leg.position.set(legSide * 0.19, 0.5, -0.03);
+        leg.rotation.z = legSide * 0.3;
+        sign.add(leg);
+      }
+      group.add(sign);
+    }
   }
   return group;
 }
