@@ -33,8 +33,8 @@ export interface TerrainDemGrid {
   heights?: number[];
   /** Sparse cells sampled along the road corridor: [col, row, height]. */
   cells?: Array<[number, number, number]>;
-  /** Manually refined nodes: [editor x, editor y, height in metres]. */
-  extra?: Array<[number, number, number]>;
+  /** Refined nodes: [editor x, editor y, height in metres, influence radius in metres]. */
+  extra?: Array<[number, number, number, number?]>;
   /** Bumped when the editor changes a node so terrain caches invalidate. */
   version?: number;
 }
@@ -265,7 +265,8 @@ function isDem(v: unknown): v is TerrainDemGrid {
   if (g.extra !== undefined) {
     if (!Array.isArray(g.extra)) return false;
     if (!g.extra.every((e: unknown) =>
-      Array.isArray(e) && e.length === 3 && e.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)))) return false;
+      Array.isArray(e) && (e.length === 3 || e.length === 4) &&
+      e.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)))) return false;
   }
   return true;
 }

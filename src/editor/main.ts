@@ -135,6 +135,9 @@ let propDrag = false;
 let terrainDrag: { c: number; r: number; lastY: number; extra?: number } | null = null;
 let hoverNode: { c: number; r: number } | null = null;
 let hoverExtra: number | null = null;
+let localStep = 2;
+let localAngle = 0;
+let gridPatchMode = false;
 let editorTrack: Track | null = null;
 let editorBaseProps: Track['props'] = [];
 let propsDirty = false;
@@ -233,6 +236,40 @@ function rebuildEditorModel(): void {
 }
 
 /** Cheap live update of placed objects without rebuilding terrain/trees. */
+/** Create a rotated, locally refined node patch around an editor-pixel point. */
+function createGridPatch(x: number, y: number): void {
+  const dem = state.terrainDem;
+  if (!dem) return;
+  pushUndo();
+  if (!dem.extra) dem.extra = [];
+  const scale = Math.max(0.001, state.scale);
+  const angle = (localAngle * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const half = Math.min(16, Math.max(2, Math.floor(12 / localStep)));
+  const radius = Math.max(2, localStep * 0.8);
+  for (let j = -half; j <= half; j++) {
+    for (let i = -half; i <= half; i++) {
+      const dx = i * localStep;
+      const dy = j * localStep;
+      const px = x + (dx * cos - dy * sin) / scale;
+      const py = y + (dx * sin + dy * cos) / scale;
+      const nearby = nearestDemNode(px, py);
+      const h = nearby ? editorDemHeight(dem, nearby.c, nearby.r) ?? state.points[0]?.z ?? 0 : state.points[0]?.z ?? 0;
+      dem.extra.push([px, py, h, radius]);
+    }
+  }
+  bumpDemVersion(dem);
+  gridPatchMode = false;
+  const btn = document.getElementById('btn-grid-patch');
+  if (btn) btn.textContent = 'Создать локальную сетку (клик по рельефу)';
+  state.dirty = true;
+  model3dDirty = true;
+  renderer3d?.setEditorGrid(editorGridSegments());
+  refreshPreview();
+  toast(`Локальная сетка: ${(half * 2 + 1) ** 2} узлов, шаг ${localStep.toFixed(1)} м`);
+}
+
 /** Wire grid built from the exact DEM nodes the user can drag. */
 function editorGridSegments(): number[] {
   const dem = state.terrainDem;
@@ -262,6 +299,38 @@ function editorGridSegments(): number[] {
       const down = at(c, r + 1);
       if (right) segments.push(a[0], a[1], a[2], right[0], right[1], right[2]);
       if (down) segments.push(a[0], a[1], a[2], down[0], down[1], down[2]);
+    }
+  }
+
+  // Connect locally refined nodes to their neighbours (spatial hash keeps it
+  // linear even after several thousand extra nodes).
+  const extras = dem.extra ?? [];
+  if (extras.length > 1) {
+    const bucket = Math.max(4, (localStep / Math.max(0.001, state.scale)) * 2);
+    const threshold = (localStep / Math.max(0.001, state.scale)) * 1.5;
+    const buckets = new Map<string, number[]>();
+    for (let i = 0; i < extras.length; i++) {
+      const key = `${Math.floor(extras[i][0] / bucket)},${Math.floor(extras[i][1] / bucket)}`;
+      const arr = buckets.get(key) ?? [];
+      arr.push(i);
+      buckets.set(key, arr);
+    }
+    for (let i = 0; i < extras.length; i++) {
+      const bx = Math.floor(extras[i][0] / bucket);
+      const by = Math.floor(extras[i][1] / bucket);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (const j of buckets.get(`${bx + dx},${by + dy}`) ?? []) {
+            if (j <= i) continue;
+            const d = Math.hypot(extras[i][0] - extras[j][0], extras[i][1] - extras[j][1]);
+            if (d > threshold) continue;
+            segments.push(
+              extras[i][0] * scale, extras[i][2], extras[i][1] * scale,
+              extras[j][0] * scale, extras[j][2], extras[j][1] * scale,
+            );
+          }
+        }
+      }
     }
   }
   return segments;
@@ -1524,6 +1593,25 @@ function bindUi(): void {
   byId('btn-undo').addEventListener('click', undo);
   byId('btn-redo').addEventListener('click', redo);
   byId('btn-fit').addEventListener('click', fitView);
+  const stepInput = document.getElementById('local-step') as HTMLInputElement | null;
+  const stepOut = document.getElementById('local-step-val');
+  stepInput?.addEventListener('input', () => {
+    localStep = Number(stepInput.value);
+    if (stepOut) stepOut.textContent = `${localStep.toFixed(1)} м`;
+  });
+  const angleInput = document.getElementById('local-angle') as HTMLInputElement | null;
+  const angleOut = document.getElementById('local-angle-val');
+  angleInput?.addEventListener('input', () => {
+    localAngle = Number(angleInput.value);
+    if (angleOut) angleOut.textContent = `${localAngle}°`;
+  });
+  byId('btn-grid-patch').addEventListener('click', () => {
+    gridPatchMode = !gridPatchMode;
+    byId('btn-grid-patch').textContent = gridPatchMode
+      ? 'Кликните по рельефу для сетки…'
+      : 'Создать локальную сетку (клик по рельефу)';
+    if (gridPatchMode) setTool('terrain');
+  });
   for (const id of ['prop-len', 'prop-height', 'prop-width', 'prop-heading']) {
     document.getElementById(id)?.addEventListener('input', applyPropEdit);
   }
@@ -1665,7 +1753,8 @@ function bindUi(): void {
     if (state.tool === 'terrain') {
       const dem = state.terrainDem;
       if (!dem) return;
-      const extraIndex = nearestExtraNode(px, py, 12 / Math.max(0.001, state.scale));
+      if (gridPatchMode) { createGridPatch(px, py); return; }
+      const extraIndex = nearestExtraNode(px, py, Math.max(3, localStep * 0.6) / Math.max(0.001, state.scale));
       if (extraIndex !== null) {
         pushUndo();
         terrainDrag = { c: 0, r: 0, lastY: event.clientY, extra: extraIndex };
@@ -1895,8 +1984,9 @@ function onPointerDown(event: PointerEvent): void {
       toast('Сначала подтяните DEM высоты', true);
       return;
     }
+    if (gridPatchMode) { createGridPatch(pos.x, pos.y); return; }
     const dem = state.terrainDem;
-    const extraIndex = nearestExtraNode(pos.x, pos.y, 14 / Math.max(0.01, cam.zoom));
+    const extraIndex = nearestExtraNode(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
     if (extraIndex !== null) {
       pushUndo();
       terrainDrag = { c: 0, r: 0, lastY: pos.my, extra: extraIndex };
@@ -2010,7 +2100,7 @@ function onPointerMove(event: PointerEvent): void {
     return;
   }
   if (state.tool === 'terrain') {
-    hoverExtra = nearestExtraNode(pos.x, pos.y, 14 / Math.max(0.01, cam.zoom));
+    hoverExtra = nearestExtraNode(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
     hoverNode = hoverExtra === null ? nearestDemNode(pos.x, pos.y) : null;
   }
 
@@ -2846,5 +2936,6 @@ function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+
 
 

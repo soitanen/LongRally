@@ -123,7 +123,18 @@
               <input id="show-raw-dem" type="checkbox" />
               <span class="row-label">Сетка DEM и «сырые» высоты без сглаживания</span>
             </label>
-            <div class="notice">Инструмент «Рельеф» (4): сетка DEM, подписи высот, тяга узла мышью, двойной клик — новый узел.</div>
+            <label class="row range-row">
+              <span class="row-label">Шаг сетки</span>
+              <input id="local-step" type="range" min="0.5" max="10" step="0.5" value="2" />
+              <b id="local-step-val">2.0 м</b>
+            </label>
+            <label class="row range-row">
+              <span class="row-label">Угол сетки</span>
+              <input id="local-angle" type="range" min="-90" max="90" step="1" value="0" />
+              <b id="local-angle-val">0°</b>
+            </label>
+            <button id="btn-grid-patch" class="ghost" type="button" style="width:100%; margin-top:6px;">Создать локальную сетку (клик по рельефу)</button>
+            <div class="notice">Инструмент «Рельеф» (4): сетка DEM, подписи высот, тяга узла мышью, двойной клик — один узел. Для трамплина: задайте шаг/угол, нажмите «Создать локальную сетку» и кликните в нужном месте.</div>
           </section>
 <section class="panel">
             <h3>DEM / ширина сегмента</h3>

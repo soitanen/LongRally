@@ -742,7 +742,7 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 interface DemGrid {
   x0:number; y0:number; cell:number; cols:number; rows:number;
-  heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number]>;
+  heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number,number?]>;
   /** Incremented by the editor when node heights change, to invalidate caches. */
   version?: number;
 }
@@ -937,8 +937,9 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
   }
 
   // Manually refined nodes are applied last so they keep their exact height.
-  for (const [ex, ey, eh] of dem?.extra ?? []) {
-    const radius = cell * 2.5;
+  for (const node of dem?.extra ?? []) {
+    const [ex, ey, eh] = node;
+    const radius = node[3] ?? cell * 2.5;
     const ec = (ex - x0) / cell;
     const er = (ey - y0) / cell;
     const c0 = Math.max(0, Math.floor(ec - 2.5));
@@ -1167,7 +1168,8 @@ export function generateCustomTrack(
     x0: input.terrainDem.x0 * input.scale,
     y0: input.terrainDem.y0 * input.scale,
     cell: input.terrainDem.cell * input.scale,
-    extra: (input.terrainDem.extra ?? []).map(([x, y, h]) => [x * input.scale, y * input.scale, h] as [number, number, number]),
+    extra: (input.terrainDem.extra ?? []).map(([x, y, h, r]) =>
+      [x * input.scale, y * input.scale, h, (r ?? 0) * input.scale] as [number, number, number, number]),
   } : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
   layRoadOnTerrain(raw.samples, terrain);
