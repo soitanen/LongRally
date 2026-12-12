@@ -244,8 +244,12 @@ export function buildProps(track: Track): THREE.Group {
       new THREE.MeshLambertMaterial({ color: 0xd9c9a8 }),
       houses.length,
     );
+    const roofGeo = new THREE.ConeGeometry(4.7, 2.6, 4);
+    // A 4-sided cone starts with corners on the axes; rotate it so its faces
+    // line up with the house walls instead of sitting diagonally.
+    roofGeo.rotateY(Math.PI / 4);
     const roof = new THREE.InstancedMesh(
-      new THREE.ConeGeometry(4.7, 2.6, 4),
+      roofGeo,
       new THREE.MeshLambertMaterial({ color: 0x8a3f32 }),
       houses.length,
     );
@@ -257,19 +261,23 @@ export function buildProps(track: Track): THREE.Group {
       const p = houses[i];
       const h = terrainHeightAt(track, p.x, p.y);
       const s = Math.max(0.5, p.size);
+      const sx = s * (p.scaleX ?? 1), sy = s * (p.scaleY ?? 1), sz = s * (p.scaleZ ?? 1);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(p.heading ?? 0));
-      pos.set(p.x, h + 2 * s, p.y);
-      scale.set(s, s, s);
+      pos.set(p.x, h + 2 * sy, p.y);
+      scale.set(sx, sy, sz);
       m.compose(pos, q, scale);
       body.setMatrixAt(i, m);
-      pos.set(p.x, h + 4 * s + 1.3 * s, p.y);
-      scale.set(s, s, s);
+      pos.set(p.x, h + 4 * sy + 1.3 * sy, p.y);
+      scale.set(sx, sy, sz);
       m.compose(pos, q, scale);
       roof.setMatrixAt(i, m);
     }
     body.instanceMatrix.needsUpdate = true;
     roof.instanceMatrix.needsUpdate = true;
     body.castShadow = true;
+    const houseIndices = houses.map((p) => props.indexOf(p));
+    body.userData.propIndices = houseIndices;
+    roof.userData.propIndices = houseIndices;
     group.add(body, roof);
   }
 
@@ -288,12 +296,14 @@ export function buildProps(track: Track): THREE.Group {
       const p = spectators[i];
       const h = terrainHeightAt(track, p.x, p.y);
       const s = Math.max(0.5, p.size);
-      pos.set(p.x, h + 0.85 * s, p.y);
-      scale.set(s, s, s);
+      const sx = s * (p.scaleX ?? 1), sy = s * (p.scaleY ?? 1), sz = s * (p.scaleZ ?? 1);
+      pos.set(p.x, h + 0.85 * sy, p.y);
+      scale.set(sx, sy, sz);
       m.compose(pos, q, scale);
       mesh.setMatrixAt(i, m);
     }
     mesh.instanceMatrix.needsUpdate = true;
+    mesh.userData.propIndices = spectators.map((p) => props.indexOf(p));
     group.add(mesh);
   }
 
@@ -317,18 +327,22 @@ export function buildProps(track: Track): THREE.Group {
       const p = cars[i];
       const h = terrainHeightAt(track, p.x, p.y);
       const s = Math.max(0.5, p.size);
+      const sx = s * (p.scaleX ?? 1), sy = s * (p.scaleY ?? 1), sz = s * (p.scaleZ ?? 1);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(p.heading ?? 0));
-      pos.set(p.x, h + 0.75 * s, p.y);
-      scale.set(s, s, s);
+      pos.set(p.x, h + 0.75 * sy, p.y);
+      scale.set(sx, sy, sz);
       m.compose(pos, q, scale);
       body.setMatrixAt(i, m);
-      pos.set(p.x, h + 1.5 * s, p.y);
+      pos.set(p.x, h + 1.5 * sy, p.y);
       m.compose(pos, q, scale);
       cabin.setMatrixAt(i, m);
     }
     body.instanceMatrix.needsUpdate = true;
     cabin.instanceMatrix.needsUpdate = true;
     body.castShadow = true;
+    const carIndices = cars.map((p) => props.indexOf(p));
+    body.userData.propIndices = carIndices;
+    cabin.userData.propIndices = carIndices;
     group.add(body, cabin);
   }
   return group;

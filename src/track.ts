@@ -54,6 +54,9 @@ export interface Prop {
   seed: number;
   /** Facing direction in radians, for cars/houses/spectators. */
   heading?: number;
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
 }
 
 export interface Terrain {
@@ -1132,7 +1135,7 @@ export function generateCustomTrack(
   input: CustomPathInput & {
     terrainPaint?: Array<{x:number;y:number;z:number;r:number}>;
     terrainDem?: DemGrid;
-    props?: Array<{x:number;y:number;kind:Prop['kind'];size:number;heading?:number}>;
+    props?: Array<{x:number;y:number;kind:Prop['kind'];size:number;heading?:number;scaleX?:number;scaleY?:number;scaleZ?:number}>;
     areas?: TrackArea[];
   },
   options: CustomTrackOptions,
@@ -1180,6 +1183,9 @@ export function generateCustomTrack(
         size: p.size,
         seed: 0.5,
         heading: p.heading ?? 0,
+        scaleX: p.scaleX,
+        scaleY: p.scaleY,
+        scaleZ: p.scaleZ,
       })),
     ],
     trees,

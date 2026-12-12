@@ -131,6 +131,8 @@ let model3dDirty = true;
 let pendingPolygon: Array<{ x: number; y: number }> | null = null;
 const flyKeys = new Set<string>();
 let lookDrag: { mx: number; my: number } | null = null;
+let selectedProp: number | null = null;
+let propDrag = false;
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
 let preview: RawTrack | null = null;
@@ -155,6 +157,7 @@ resizeCanvas();
 renderer3d = new Renderer(canvas3d, { resizeToCanvas: true });
 fitView();
 bindUi();
+syncPropEditor();
 initGeoInputs();
 void refreshTracks();
 refreshPreview();
@@ -1146,6 +1149,8 @@ function applySnapshot(snap: Snapshot): void {
   state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
   state.mode = snap.mode ?? state.mode;
   state.selected = null;
+  selectedProp = null;
+  syncPropEditor();
   widthInput.value = String(state.halfWidth * 2);
   updateWidthLabel();
   refreshPreview();
@@ -1275,6 +1280,23 @@ function bindUi(): void {
   byId('btn-undo').addEventListener('click', undo);
   byId('btn-redo').addEventListener('click', redo);
   byId('btn-fit').addEventListener('click', fitView);
+  for (const id of ['prop-size', 'prop-sx', 'prop-sy', 'prop-sz', 'prop-heading']) {
+    document.getElementById(id)?.addEventListener('input', applyPropEdit);
+  }
+  byId('prop-delete').addEventListener('click', () => {
+    if (selectedProp === null) return;
+    pushUndo();
+    state.props.splice(selectedProp, 1);
+    selectedProp = null;
+    state.dirty = true;
+    model3dDirty = true;
+    refreshPreview();
+    syncPropEditor();
+  });
+  byId('prop-deselect').addEventListener('click', () => {
+    selectedProp = null;
+    syncPropEditor();
+  });
   const tsel = document.getElementById('tool-select'); if (tsel) tsel.addEventListener('click', () => setTool('select'));
   byId('tool-trace').addEventListener('click', () => setTool('trace'));
   byId('tool-calibrate').addEventListener('click', () => setTool('calibrate'));
@@ -1360,6 +1382,14 @@ function bindUi(): void {
     const rect = canvas3d.getBoundingClientRect();
     const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+    const picked = renderer3d?.pickProp(nx, ny);
+    if (picked !== null && picked !== undefined) {
+      selectedProp = picked;
+      propDrag = true;
+      syncPropEditor();
+      canvas3d.setPointerCapture(event.pointerId);
+      return;
+    }
     const hit = renderer3d?.pickGround(nx, ny);
     if (!hit) return;
     const px = hit.x / Math.max(0.001, state.scale);
@@ -1368,14 +1398,28 @@ function bindUi(): void {
     else addAreaPoint(px, py);
   });
   canvas3d.addEventListener('pointermove', (event) => {
+    if (propDrag && selectedProp !== null) {
+      const rect = canvas3d.getBoundingClientRect();
+      const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+      const hit = renderer3d?.pickGround(nx, ny);
+      if (hit) {
+        const prop = state.props[selectedProp];
+        prop.x = hit.x / Math.max(0.001, state.scale);
+        prop.y = hit.y / Math.max(0.001, state.scale);
+        state.dirty = true;
+        model3dDirty = true;
+      }
+      return;
+    }
     if (!lookDrag) return;
     freeCam.yaw += (event.clientX - lookDrag.mx) * 0.005;
     freeCam.pitch = clamp(freeCam.pitch - (event.clientY - lookDrag.my) * 0.005, -1.4, 1.4);
     lookDrag = { mx: event.clientX, my: event.clientY };
   });
-  canvas3d.addEventListener('pointerup', () => { lookDrag = null; });
-  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; });
-  window.addEventListener('pointerup', () => { lookDrag = null; });
+  canvas3d.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
+  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; propDrag = false; });
+  window.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; });
   canvas3d.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas3d.addEventListener('auxclick', (event) => event.preventDefault());
   canvas.addEventListener('pointermove', onPointerMove);
@@ -1425,6 +1469,39 @@ function bindUi(): void {
   modalEl.addEventListener('pointerdown', (event) => {
     if (event.target === modalEl) closeModal(false);
   });
+}
+
+function syncPropEditor(): void {
+  const p = selectedProp !== null ? state.props[selectedProp] : null;
+  const kind = byId('prop-kind');
+  kind.textContent = p ? p.kind : '—';
+  const set = (id: string, value: number) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.value = String(value);
+    const out = document.getElementById(`${id}-val`);
+    if (out) out.textContent = value.toFixed(2);
+  };
+  set('prop-size', p?.size ?? 1);
+  set('prop-sx', p?.scaleX ?? 1);
+  set('prop-sy', p?.scaleY ?? 1);
+  set('prop-sz', p?.scaleZ ?? 1);
+  set('prop-heading', p?.heading ?? 0);
+  (document.getElementById('prop-panel') as HTMLElement | null)?.classList.toggle('inactive', !p);
+}
+
+function applyPropEdit(): void {
+  const p = selectedProp !== null ? state.props[selectedProp] : null;
+  if (!p) return;
+  const val = (id: string) => Number((document.getElementById(id) as HTMLInputElement).value);
+  p.size = val('prop-size');
+  p.scaleX = val('prop-sx');
+  p.scaleY = val('prop-sy');
+  p.scaleZ = val('prop-sz');
+  p.heading = val('prop-heading');
+  state.dirty = true;
+  model3dDirty = true;
+  refreshPreview();
+  syncPropEditor();
 }
 
 function placeProp(x: number, y: number, kind: 'house' | 'spectator' | 'car'): void {
@@ -1508,6 +1585,19 @@ function onPointerDown(event: PointerEvent): void {
   if (state.tool === 'forest' || state.tool === 'field') {
     addAreaPoint(pos.x, pos.y);
     return;
+  }
+
+  if (state.tool === 'select') {
+    const propIndex = state.props.findIndex((p) => {
+      const sx = (p.x - cam.x) * cam.zoom + viewW / 2;
+      const sy = (p.y - cam.y) * cam.zoom + viewH / 2;
+      return Math.hypot(sx - pos.mx, sy - pos.my) < 14;
+    });
+    if (propIndex >= 0) {
+      selectedProp = propIndex;
+      syncPropEditor();
+      return;
+    }
   }
 
   const index = hitPoint(pos.mx, pos.my);

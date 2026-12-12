@@ -116,6 +116,26 @@ export class Renderer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Editor: pick a placed prop instance; returns its index in track.props. */
+  pickProp(nx: number, ny: number): number | null {
+    if (!this.world) return null;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
+    let best: { index: number; distance: number } | null = null;
+    this.world.traverse((obj) => {
+      const mesh = obj as THREE.InstancedMesh;
+      const indices = mesh.userData?.propIndices as number[] | undefined;
+      if (!mesh.isInstancedMesh || !indices) return;
+      const hit = ray.intersectObject(mesh, false)[0];
+      if (!hit || hit.instanceId === undefined) return;
+      const index = indices[hit.instanceId];
+      if (index !== undefined && (!best || hit.distance < best.distance)) {
+        best = { index, distance: hit.distance };
+      }
+    });
+    return best ? (best as { index: number }).index : null;
+  }
+
   /** Editor: raycast the terrain under a normalised device coordinate. */
   pickGround(nx: number, ny: number): { x: number; y: number } | null {
     const terrain = this.world?.children[0] as THREE.Mesh | undefined;

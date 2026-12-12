@@ -42,6 +42,10 @@ export interface CustomProp {
   kind: 'house' | 'spectator' | 'car' | 'rock' | 'bush' | 'pole';
   size: number;
   heading?: number;
+  /** Per-axis stretch (1 = original proportions). */
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
 }
 
 /** Forest/field mask drawn as a polygon in the editor (editor pixels). */

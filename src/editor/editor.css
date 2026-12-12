@@ -256,6 +256,10 @@ button:disabled {
   color: #94a08d;
 }
 
+#prop-panel.inactive {
+  opacity: 0.45;
+}
+
 .tool-rail {
   position: absolute;
   top: 12px;
