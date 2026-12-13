@@ -49,7 +49,7 @@
 <canvas id="view"></canvas>
 <div id="panel">
   <h1>Редактор полигонов</h1>
-  <p class="hint">ЛКМ — красить полигон. Перетаскивание — вращать, колесо — зум, Ctrl+Z — отменить. Полигоны под курсором подсвечиваются.</p>
+  <p class="hint">ЛКМ — красить полигон (можно вести кистью). ПКМ — вращать, СКМ — сдвигать камеру, колесо — зум. Ctrl+Z — отменить. Полигоны под курсором подсвечиваются.</p>
   <div id="palette"></div>
   <div class="row">
     <label>Свой цвет <input type="color" id="customColor" value="#2f7fd6" /></label>
@@ -125,7 +125,7 @@ const grid = new THREE.GridHelper(60, 60, '#aeb8c2', '#bcc5cd');
 grid.position.y = 0.002;
 scene.add(grid);
 
-const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.02, 100);
 const target = new THREE.Vector3(-0.65, 0.72, 0);
 let orbitTheta = 0.80;
 let orbitPhi = 1.10;
@@ -350,50 +350,95 @@ function updateHover(event) {
   partInfoEl.innerHTML = `<b>${facePartNames[face] || 'polygon'}</b> · ${faceHex[face]}`;
 }
 
-let dragging = false;
-let dragMoved = false;
-let lastX = 0, lastY = 0, downX = 0, downY = 0;
+let inputMode = null; // 'paint' | 'orbit' | 'pan'
+let lastX = 0, lastY = 0;
+let lastPaintFace = -1;
+canvas.style.cursor = 'crosshair';
+
+function paintUnderPointer(e) {
+  const hit = hitFace(e);
+  if (hit && hit.faceIndex != null && hit.faceIndex !== lastPaintFace) {
+    lastPaintFace = hit.faceIndex;
+    paintFace(hit.faceIndex, brushHex);
+  }
+}
+
+function panCamera(dx, dy) {
+  camera.updateMatrixWorld();
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+  const scale = (2 * orbitRadius * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, canvas.clientHeight);
+  target.addScaledVector(right, -dx * scale);
+  target.addScaledVector(up, dy * scale);
+  updateCamera();
+}
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  dragging = true;
-  dragMoved = false;
-  lastX = downX = e.clientX;
-  lastY = downY = e.clientY;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  if (e.button === 0) {
+    inputMode = 'paint';
+    lastPaintFace = -1;
+    canvas.style.cursor = 'crosshair';
+    paintUnderPointer(e);
+    updateHover(e);
+  } else if (e.button === 2) {
+    inputMode = 'orbit';
+    canvas.style.cursor = 'grabbing';
+    hoverLine.visible = false;
+  } else if (e.button === 1) {
+    e.preventDefault();
+    inputMode = 'pan';
+    canvas.style.cursor = 'move';
+    hoverLine.visible = false;
+  } else {
+    return;
+  }
   try { canvas.setPointerCapture(e.pointerId); } catch {}
 });
+
 canvas.addEventListener('pointermove', (e) => {
-  if (dragging) {
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    if (Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) > 3) dragMoved = true;
-    if (dragMoved) {
-      orbitTheta += dx * 0.006;
-      orbitPhi = Math.max(0.18, Math.min(1.46, orbitPhi - dy * 0.006));
-      updateCamera();
-      lastX = e.clientX; lastY = e.clientY;
-      hoverLine.visible = false;
-    }
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  if (inputMode === 'paint') {
+    paintUnderPointer(e);
+    updateHover(e);
+  } else if (inputMode === 'orbit') {
+    orbitTheta += dx * 0.006;
+    orbitPhi = Math.max(0.18, Math.min(1.46, orbitPhi - dy * 0.006));
+    updateCamera();
+  } else if (inputMode === 'pan') {
+    panCamera(dx, dy);
   } else {
     updateHover(e);
   }
+  lastX = e.clientX;
+  lastY = e.clientY;
 });
-canvas.addEventListener('pointerup', (e) => {
-  if (e.button !== 0) return;
-  if (!dragMoved) {
-    const hit = hitFace(e);
-    if (hit && hit.faceIndex != null) paintFace(hit.faceIndex, brushHex);
-  }
-  dragging = false;
+
+function endPointer(e) {
+  if (!inputMode) return;
+  inputMode = null;
+  lastPaintFace = -1;
+  canvas.style.cursor = 'crosshair';
   try { canvas.releasePointerCapture(e.pointerId); } catch {}
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', () => {
+  if (!inputMode) {
+    hoverLine.visible = false;
+    partInfoEl.textContent = 'Наведи на полигон';
+  }
 });
-canvas.addEventListener('pointerleave', () => { if (!dragging) { hoverLine.visible = false; partInfoEl.textContent = 'Наведи на полигон'; } });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  orbitRadius = Math.max(4.2, Math.min(15, orbitRadius * (1 + Math.sign(e.deltaY) * 0.08)));
+  orbitRadius = Math.max(1.0, Math.min(22, orbitRadius * (1 + Math.sign(e.deltaY) * 0.09)));
   updateCamera();
 }, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 
 customColor.addEventListener('input', () => {
   brushHex = customColor.value.toLowerCase();
@@ -507,6 +552,8 @@ window.__editor = {
   get faceHex() { return faceHex; },
   get facePartNames() { return facePartNames; },
   get facePositions() { return facePositions; },
+  get camera() { return camera; },
+  get target() { return target; },
   paintFace,
   setFaceColor,
   buildExportModel,
