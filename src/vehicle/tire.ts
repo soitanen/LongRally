@@ -1,5 +1,5 @@
 /**
- * Tire model from Vehicle Fundamentals v1.5.0 (/tire/*).
+ * Tire model adapted from Vehicle Fundamentals v1.6.4 (/tire/*).
  *
  * Wheel state persists between steps: angular velocity, grip (with relaxation),
  * spin/lock/holding flags and the previous-step cornering grip used by ABS.
@@ -79,6 +79,8 @@ export interface WheelAssists {
   corneringBrakes: number;
   /** Drift grip blending on rear spinning wheels, 0..1. */
   driftGrip: number;
+  /** Driver-requested drift, used to relax the friction circle. */
+  driftIntent: number;
 }
 
 export interface WheelStepInput {
@@ -134,6 +136,11 @@ export class TireWheel {
   isAntiLockActive = false;
   isAntiLocked = false;
   hasOwnSpin = false;
+  /** Surface multiplier and added rolling loss under this wheel. */
+  surfaceGrip = 1;
+  surfaceRollingResistance = 0;
+  /** Friction-circle overload recorded before scaling, consumed by traction control next step. */
+  driveOverload = 0;
 
   private brakeTorqueApplied = 0;
 
@@ -155,19 +162,22 @@ export class TireWheel {
     this.recomputePeaks();
   }
 
-  /** Rebuild cached curve peaks (called when surface grip changes). */
-  setTire(settings: TireSettings): void {
-    this.settings = settings;
+  /** Change ground properties without allocating curves or rebuilding search tables. */
+  setSurface(grip: number, rollingResistance = 0): void {
+    const factor = Number.isFinite(grip) ? Math.max(0, grip) : 1;
+    const rolling = Number.isFinite(rollingResistance) ? Math.max(0, rollingResistance) : 0;
+    if (factor === this.surfaceGrip && rolling === this.surfaceRollingResistance) return;
+    this.surfaceGrip = factor;
+    this.surfaceRollingResistance = rolling;
     this.recomputePeaks();
-    this.slipSearch = new SlipSearch(settings.longitudinal);
   }
 
   private recomputePeaks(): void {
     this.longitudinalPeakSlip = Math.max(0.01, this.settings.longitudinal.peakTime());
     const peakAngle = this.settings.lateral.peakTime() * HALF_PI;
     this.lateralPeakSlip = Math.tan(Math.max(peakAngle, 0.5 * Math.PI / 180));
-    this.longitudinalPeakGrip = this.settings.longitudinal.peakValue();
-    this.lateralPeakGrip = this.settings.lateral.peakValue();
+    this.longitudinalPeakGrip = this.settings.longitudinal.peakValue() * this.surfaceGrip;
+    this.lateralPeakGrip = this.settings.lateral.peakValue() * this.surfaceGrip;
   }
 
   get lateralPeak(): number { return this.lateralPeakGrip; }
@@ -258,9 +268,9 @@ export class TireWheel {
       if (this.isSpinning && !this.isLocked) latTarget = lerp(latTarget, rollingLateral, driftGrip);
     }
 
-    longTarget *= Math.sign(this.slipRatio);
-    latTarget *= -Math.sign(sideSpeed);
-    if (this.isHolding) longTarget = -Math.sign(forwardSpeed);
+    longTarget *= this.surfaceGrip * Math.sign(this.slipRatio);
+    latTarget *= this.surfaceGrip * -Math.sign(sideSpeed);
+    if (this.isHolding) longTarget = -Math.sign(forwardSpeed) * this.surfaceGrip;
 
     this.longitudinalGrip = lerp(
       this.longitudinalGrip,
@@ -286,26 +296,31 @@ export class TireWheel {
     this.longitudinalGrip = clamp(this.longitudinalGrip, -maxGrip, maxGrip);
   }
 
-  private applyFrictionCircle(): void {
+  private applyFrictionCircle(driftIntent: number): void {
     this.corneringGrip = this.lateralGrip;
-    if (this.isRolling && this.isAntiLocked) {
-      const longitudinal = this.longitudinalGrip / this.longitudinalPeakGrip;
-      const lateral = this.lateralGrip / this.lateralPeakGrip;
+    this.driveOverload = 0;
+    if (this.isRolling) {
+      const longitudinal = this.longitudinalGrip / Math.max(1e-6, this.longitudinalPeakGrip);
+      const lateral = this.lateralGrip / Math.max(1e-6, this.lateralPeakGrip);
       const combined = Math.hypot(longitudinal, lateral);
+      if (this.driveTorqueThisStep * this.forwardSpeedThisStep > 0) this.driveOverload = combined;
       if (combined > 1) {
-        this.longitudinalGrip /= combined;
-        this.lateralGrip /= combined;
+        const share = this.isAntiLocked ? 1 / combined : lerp(1 / combined, 1, driftIntent);
+        this.longitudinalGrip *= share;
+        this.lateralGrip *= share;
       }
     }
     if (this.isRolling) {
-      this.slipRatio =
-        this.slipSearch.slipAtGrip(Math.abs(this.longitudinalGrip)) * Math.sign(this.longitudinalGrip);
+      this.slipRatio = this.slipSearch.slipAtGrip(
+        Math.abs(this.longitudinalGrip) / Math.max(1e-6, this.surfaceGrip),
+      ) * Math.sign(this.longitudinalGrip);
     }
   }
 
   private drivelineInertiaThisStep = 0;
   private forwardSpeedThisStep = 0;
   private driveShareThisStep = 0;
+  private driveTorqueThisStep = 0;
 
   /** Advance tire forces and wheel spin. Returns the force to apply at the contact. */
   simulate(input: WheelStepInput): TireForce {
@@ -329,6 +344,8 @@ export class TireWheel {
     this.drivelineInertiaThisStep = drivelineInertia;
     this.forwardSpeedThisStep = forwardSpeed;
     this.driveShareThisStep = driveShare;
+    this.driveTorqueThisStep = driveTorque;
+    this.driveOverload = 0;
     this.forwardSpeed = forwardSpeed;
 
     // ABS is applied before tire forces, using last step's cornering grip.
@@ -354,7 +371,7 @@ export class TireWheel {
     if (grounded && load > 0) {
       this.updateGrip(forwardSpeed, sideSpeed, load, effectiveDrive, assists.driftGrip, dt);
       this.limitByWheelTorque(dt, load);
-      this.applyFrictionCircle();
+      this.applyFrictionCircle(assists.driftIntent);
     } else {
       this.longitudinalGrip = 0;
       this.lateralGrip = 0;
@@ -368,7 +385,7 @@ export class TireWheel {
     }
 
     const rollingResistance = grounded && load > 0
-      ? -this.settings.rollingResistance * load * clamp(forwardSpeed / ROLLING_RESISTANCE_SPEED, -1, 1)
+      ? -(this.settings.rollingResistance + this.surfaceRollingResistance) * load * clamp(forwardSpeed / ROLLING_RESISTANCE_SPEED, -1, 1)
       : 0;
     const normalForce = grounded ? suspensionForce * Math.max(0, normal.z) : 0;
     const force: TireForce = {

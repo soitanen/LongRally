@@ -1,5 +1,5 @@
 /**
- * Driving assists from Vehicle Fundamentals v1.6.1 (/assists/*).
+ * Driving assists adapted from Vehicle Fundamentals v1.6.4 (/assists/*).
  *
  * Core rule: an assist may only take something away (steer, torque, brake),
  * never steer, accelerate or brake on its own.
@@ -8,10 +8,20 @@ import { clamp, clamp01, fade, inverseLerp, lerp, moveTowards, signPos } from '.
 import type { AssistSettings } from './settings';
 
 /** Per-assist switches. The master switch stays off until the UI enables it. */
-export const assistToggles = { enabled: false, steering: true, traction: true, drift: true, brakes: true };
+export const assistToggles = {
+  enabled: false,
+  steering: true,
+  traction: true,
+  drift: true,
+  brakes: true,
+  /** Extra yaw kick for reversing with full lock (not part of the tire model). */
+  reverseSpin: true,
+  /** Straight-running yaw damping and the 6 rad/s yaw-rate cap. */
+  yawStability: true,
+};
 
 /** Tunable assist parameters exposed to the UI. */
-export const assistParams = { steeringReach: 0.7, tractionSlipStart: 0.2 };
+export const assistParams = { steeringReach: 0.7, tractionSlipStart: 0.15 };
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
@@ -88,8 +98,10 @@ export interface AssistInput {
   lateralPeakGrip: number;
   /** Roll-over threshold in g; Infinity when grip gives out first. */
   rollGrip: number;
-  /** Slip ratio of the driven wheels from the previous step. */
+  /** Largest driven-wheel slip ratio in the drive direction from the previous step. */
   drivenSlip: number;
+  /** Largest driven-wheel friction-circle share from the previous step. */
+  drivenOverload: number;
   dt: number;
 }
 
@@ -275,12 +287,10 @@ export class AssistState {
     const steer = fade(input.steer, limited, strength.steering);
 
     // Traction control cuts only the pushing part of drive torque.
-    const spin = input.forwardSpeed !== 0 ? Math.max(0, input.drivenSlip * signPos(input.throttle)) : 0;
-    const targetScale = fade(
-      1 - inverseLerp(assistParams.tractionSlipStart, TRACTION_SLIP_FULL, spin),
-      this.driftControl,
-      this.driftIntent,
-    );
+    const spin = input.forwardSpeed !== 0 ? Math.max(0, input.drivenSlip) : 0;
+    const slipScale = 1 - inverseLerp(assistParams.tractionSlipStart, TRACTION_SLIP_FULL, spin);
+    const overloadScale = 1 - inverseLerp(1.1, 1.6, input.drivenOverload);
+    const targetScale = fade(Math.min(slipScale, overloadScale), this.driftControl, this.driftIntent);
     this.tractionScale = moveTowards(
       this.tractionScale,
       targetScale,
@@ -364,8 +374,13 @@ export function applyPedalRamps(
   driftIntent: number,
   dt: number,
   state: { throttleLimit: number; throttleApplied: number; brakeApplied: number },
+  driveOverload = 0,
 ): { throttle: number; brake: number } {
-  state.throttleLimit = Math.min(1, state.throttleLimit + dt * 10);
+  // The ramp learns the weakest driven-wheel demand from the last tire step.
+  // It backs off above the peak and recovers slowly once the tires regain grip.
+  const overloadTarget = driveOverload > 1 ? clamp01(1 / driveOverload) : 1;
+  const throttleLimitRate = overloadTarget < state.throttleLimit ? TRACTION_CUT_RATE : 5;
+  state.throttleLimit = moveTowards(state.throttleLimit, overloadTarget, throttleLimitRate * dt);
   const buildTime = speed < 30 / 3.6 ? 0.6 : lerp(0.6, 1.6, clamp01((speed - 30 / 3.6) / (50 / 3.6)));
   // The ramp is a *time*, not a permanent throttle scale: holding the pedal
   // must eventually reach 100% even at high speed.

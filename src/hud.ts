@@ -54,6 +54,8 @@ export interface AssistConfigView {
   traction: boolean;
   drift: boolean;
   brakes: boolean;
+  reverseSpin: boolean;
+  yawStability: boolean;
   strengths: { steering: number; traction: number; drift: number; brakes: number };
   reach: number;
   slipStart: number;
@@ -131,6 +133,8 @@ export class Hud {
       assistOnTraction: byId('assist-on-traction'),
       assistOnDrift: byId('assist-on-drift'),
       assistOnBrakes: byId('assist-on-brakes'),
+      assistOnReverseSpin: byId('assist-on-reverse-spin'),
+      assistOnYawStability: byId('assist-on-yaw-stability'),
       assistValSteering: byId('assist-val-steering'),
       assistValTraction: byId('assist-val-traction'),
       assistValDrift: byId('assist-val-drift'),
@@ -179,6 +183,8 @@ export class Hud {
       traction: (this.els.assistOnTraction as HTMLInputElement).checked,
       drift: (this.els.assistOnDrift as HTMLInputElement).checked,
       brakes: (this.els.assistOnBrakes as HTMLInputElement).checked,
+      reverseSpin: (this.els.assistOnReverseSpin as HTMLInputElement).checked,
+      yawStability: (this.els.assistOnYawStability as HTMLInputElement).checked,
       strengths: {
         steering: num(this.els.assistValSteering),
         traction: num(this.els.assistValTraction),
@@ -196,6 +202,7 @@ export class Hud {
       this.assistEnabled = config.enabled;
       for (const el of [
         this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
+        this.els.assistOnReverseSpin, this.els.assistOnYawStability,
       ]) (el as HTMLInputElement).checked = config.enabled;
     }
     const setCheck = (el: HTMLElement, value: boolean | undefined) => {
@@ -208,6 +215,8 @@ export class Hud {
     setCheck(this.els.assistOnTraction, config.traction);
     setCheck(this.els.assistOnDrift, config.drift);
     setCheck(this.els.assistOnBrakes, config.brakes);
+    setCheck(this.els.assistOnReverseSpin, config.reverseSpin);
+    setCheck(this.els.assistOnYawStability, config.yawStability);
     setRange(this.els.assistValSteering, config.strengths?.steering);
     setRange(this.els.assistValTraction, config.strengths?.traction);
     setRange(this.els.assistValDrift, config.strengths?.drift);
@@ -248,6 +257,7 @@ export class Hud {
     });
     const toggles = [
       this.els.assistOnSteering, this.els.assistOnTraction, this.els.assistOnDrift, this.els.assistOnBrakes,
+      this.els.assistOnReverseSpin, this.els.assistOnYawStability,
     ];
     this.els.assistMaster.addEventListener('click', () => {
       const enabled = !this.assistEnabled;

@@ -82,7 +82,7 @@ body {
 }
 
 .camera-panel {
-  top: 310px;
+  top: 368px;
 }
 
 .camera-panel small {
@@ -92,7 +92,7 @@ body {
 
 /* Steering wheel + pedal input visualiser under the camera panel. */
 .input-panel {
-  top: 392px;
+  top: 450px;
   pointer-events: none;
   padding-bottom: 7px;
 }
@@ -302,6 +302,34 @@ body {
   width: 54px;
   flex: 0 0 auto;
   color: var(--ink);
+}
+
+.assist-subhead {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Extra behaviour switches (no strength slider). */
+.assist-extra {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.assist-extra span {
+  flex: 1;
+}
+
+.assist-extra input[type='checkbox'] {
+  accent-color: var(--accent);
 }
 
 .assist-panel output {
@@ -1449,10 +1477,10 @@ kbd {
     width: 44px;
   }
   .camera-panel {
-    top: 360px;
+    top: 418px;
   }
   .input-panel {
-    top: 450px;
+    top: 508px;
     width: 232px;
   }
   .steer-widget {

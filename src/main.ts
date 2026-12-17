@@ -55,7 +55,7 @@ import {
   type CustomTrackMeta,
 } from './custom';
 import { buildCustomRaw } from './track';
-import { aiControl, newAiMemory, type AiMemory } from './ai';
+import { aiApplyReset, aiControl, newAiMemory, type AiMemory } from './ai';
 
 type Phase = 'loading' | 'menu' | 'countdown' | 'running' | 'paused' | 'finished';
 
@@ -69,6 +69,8 @@ function applyAssistConfig(config: AssistConfigView): void {
   assistToggles.traction = config.traction;
   assistToggles.drift = config.drift;
   assistToggles.brakes = config.brakes;
+  assistToggles.reverseSpin = config.reverseSpin;
+  assistToggles.yawStability = config.yawStability;
   assistParams.steeringReach = config.reach;
   assistParams.tractionSlipStart = config.slipStart;
   const spec = getActiveCarSpec();
@@ -636,6 +638,10 @@ function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
   // The universal controller works from the car state and the centreline;
   // the benchmark in src/aiBench.ts uses exactly the same code.
   const ctrl = aiControl(t, tc.car, tc.s, undefined, tc.aiMemory, dt);
+  if (tc.aiMemory.needsReset) {
+    aiApplyReset(t, tc.car, tc.s, tc.aiMemory);
+    return;
+  }
   const sm = t.samples[indexAtS(t, tc.s)];
   const nx = -sm.dirY, ny = sm.dirX;
   const offset = (tc.car.x - sm.x) * nx + (tc.car.y - sm.y) * ny;
@@ -643,7 +649,9 @@ function stepTrafficOne(t: Track, tc: TrafficCar, dt: number): void {
   const surfKind = onRoad ? sm.surface : (Math.abs(offset) < sm.halfWidth + 4 ? 'grass' : 'forest');
   const grip = surfaceParams(surfKind);
   const gradeForward = sampleSlopeForward(t, tc.car.x, tc.car.y, tc.car.heading);
-  simulateCar(tc.car, ctrl, grip, dt, { gradeForward });
+  const wheelHint = indexAtS(t, tc.s);
+  const wheelSurfaceQuery = (x: number, y: number) => surfaceParams(surfaceAt(t, queryTrack(t, x, y, wheelHint, 24)).surface);
+  simulateCar(tc.car, ctrl, grip, dt, { gradeForward }, wheelSurfaceQuery);
   (tc as any).lastBrake = ctrl.brake;
   tc.s = nearestS(t, tc.car.x, tc.car.y, tc.s);
   if (tc.s >= t.finishS) tc.finished = true;
@@ -918,7 +926,8 @@ function update(dt: number): void {
       controls = input.readControls();
       const grip = surfaceParams(surface.surface);
       const gradeForward = sampleSlopeForward(track, car.x, car.y, car.heading);
-      simulateCar(car, controls, grip, dt, { gradeForward });
+      const wheelSurfaceQuery = (x: number, y: number) => surfaceParams(surfaceAt(track!, queryTrack(track!, x, y, queryHint, 24)).surface);
+      simulateCar(car, controls, grip, dt, { gradeForward }, wheelSurfaceQuery);
       collideTrees();
       updateTraffic(dt);
 

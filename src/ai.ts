@@ -7,7 +7,7 @@
  */
 import { clamp, wrapAngle } from './math';
 import { sampleAtS, surfaceParams, terrainHeightAt, type Track } from './track';
-import { getActiveCarSpec, speedOf, type CarInput, type CarState, type CarSpec } from './physics';
+import { getActiveCarSpec, resetCar, speedOf, type CarInput, type CarState, type CarSpec } from './physics';
 
 export interface AiParams {
   /** Pure-pursuit look-ahead in metres: lookMin + speed * lookSpeed. */
@@ -97,12 +97,39 @@ export const AI_CANDIDATES: Array<[string, AiParams]> = [
 export interface AiMemory {
   slowTime: number;
   reverseTime: number;
+  /** Prevents an off-road car from getting stuck in a reverse/throttle loop. */
+  reverseCooldown: number;
+  /** Set when a car has been stranded off-road and needs a stage reset. */
+  needsReset: boolean;
+  lastResetS?: number;
+  resetStreak: number;
   /** Last decision, useful for the synthetic benchmark trace. */
   debug?: { targetSpeed: number; offWheels: number; horizon: number };
 }
 
 export function newAiMemory(): AiMemory {
-  return { slowTime: 0, reverseTime: 0 };
+  return { slowTime: 0, reverseTime: 0, reverseCooldown: 0, needsReset: false, resetStreak: 0 };
+}
+
+/**
+ * Put a stranded car back on the centreline. Repeated resets at the same
+ * place creep a few metres forward so an impassable DEM patch cannot trap the
+ * car forever; every second off-road has already been charged as a penalty.
+ */
+export function aiApplyReset(t: Track, car: CarState, s: number, memory: AiMemory): void {
+  memory.resetStreak = memory.lastResetS !== undefined && Math.abs(memory.lastResetS - s) < 12
+    ? Math.min(memory.resetStreak + 1, 30)
+    : 1;
+  // Always move forward from the last reset, never back, so a bad patch cannot
+  // trap the car in an endless reset loop.
+  const atS = Math.min(t.finishS - 1, Math.max(s, memory.lastResetS ?? s) + 6);
+  const sm = sampleAtS(t, atS);
+  resetCar(car, sm.x, sm.y, Math.atan2(sm.dirY, sm.dirX));
+  memory.lastResetS = atS;
+  memory.needsReset = false;
+  memory.slowTime = 0;
+  memory.reverseTime = 0;
+  memory.reverseCooldown = 4;
 }
 
 function halfTrackWidth(spec: CarSpec): number {
@@ -190,6 +217,9 @@ export function aiControl(
     const z3 = terrainHeightAt(t.terrain, sm3.x, sm3.y);
     const kv = (z3 - 2 * z2 + z1) / 36;
     if (kv < -1e-4) vCorner = Math.min(vCorner, Math.sqrt((params.crestUse * 9.81) / -kv));
+    // Steep climbs/descents on raw DEM stages throw a fast car off the road.
+    const grade = Math.abs(z3 - z1) / 12;
+    if (grade > 0.12) vCorner = Math.min(vCorner, Math.max(9, 20 - (grade - 0.12) * 45));
     const vAllowed = Math.sqrt(vCorner * vCorner + 2 * grip * 9.81 * params.brakeRatio * d);
     vLimit = Math.min(vLimit, vAllowed);
   }
@@ -201,13 +231,29 @@ export function aiControl(
     memory.debug.horizon = horizon;
   }
 
-  // Stall recovery: a car that has stopped off the road backs up briefly,
-  // then steers back toward the centreline instead of sitting forever.
+  // Stall recovery: back up once, then keep pulling toward the road with the
+  // throttle down. Repeated reversing on a hillside used to leave the car in
+  // reverse gear forever, with no torque left to climb back to the road.
   memory.slowTime = speed < 2.5 ? memory.slowTime + dt : 0;
-  if (memory.slowTime > 2.2 && memory.reverseTime <= 0) memory.reverseTime = 1.2;
+  memory.reverseCooldown = Math.max(0, memory.reverseCooldown - dt);
+  if (recovery && memory.slowTime > 4) {
+    // Stranded in a ditch: put the car back at the same stage position instead
+    // of letting it sit for the rest of the run.
+    memory.needsReset = true;
+    memory.slowTime = 0;
+  }
+  if (memory.slowTime > 2.5 && memory.reverseTime <= 0 && memory.reverseCooldown <= 0) {
+    memory.reverseTime = 0.8;
+    memory.reverseCooldown = 6;
+  }
   if (memory.reverseTime > 0) {
     memory.reverseTime -= dt;
     return { throttle: 0, brake: 1, steer: clamp(centrePull * 0.6, -1, 1), handbrake: false };
+  }
+  if (recovery && speed < 4) {
+    // Full throttle is needed on grass/forest with rolling resistance; the
+    // normal speed controller would only ask for the recovery crawl speed.
+    return { throttle: 1, brake: 0, steer, handbrake: false };
   }
 
   const speedErr = targetSpeed - speed;

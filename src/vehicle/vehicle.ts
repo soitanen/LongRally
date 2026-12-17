@@ -1,12 +1,12 @@
 /**
- * Raycast-style vehicle assembled from the Vehicle Fundamentals v1.5.0
+ * Raycast-style vehicle assembled from the Vehicle Fundamentals v1.6.4
  * specification (/together/update-order/), adapted to the game's flat 2D
  * world: `terrainHeightAt()` replaces the downward ray and contact forces are
  * integrated directly instead of through an external rigid-body engine.
  */
 import type { CarInput, CarState, SurfaceGrip } from '../physics';
 import type { VehicleSettings, AxleSettings } from './settings';
-import { ScaledCurve, clamp, clamp01, fade, inverseLerp, lerp, moveTowards, signPos, wrapAngle } from './mathx';
+import { clamp, clamp01, fade, inverseLerp, lerp, moveTowards, signPos, wrapAngle } from './mathx';
 import { TireWheel, type TireForce, type Vec3 } from './tire';
 import { AssistState, applyPedalRamps, assistToggles, type AssistOutput } from './assists';
 import { Drive, splitAxleTorque } from './drivetrain';
@@ -96,6 +96,7 @@ export class Vehicle {
   readonly settings: VehicleSettings;
   private readonly ground: GroundQuery;
   private readonly wheels: WheelEntry[] = [];
+  private readonly wheelsByAxle: WheelEntry[][] = [];
   private readonly drive: Drive;
   private readonly assists = new AssistState();
   /** Per-axle traction brake pressure (0..1), built and released like brake pressure. */
@@ -103,8 +104,6 @@ export class Vehicle {
   /** Slope used by the 2D ground query; set by the physics facade per step. */
   readonly groundState: { value: number; heading: number };
   private acc = 0;
-  private gripCache = -1;
-  private rollingCache = -1;
   /** Throttle ramp limit shared with applyPedalRamps. */
   throttleLimit = 1;
   throttleApplied = 0;
@@ -135,7 +134,7 @@ export class Vehicle {
       const axle = settings.axles[a];
       for (const side of [-1, 1]) {
         const wheel = new TireWheel(axle.tire, axle.wheelRadius, axle.wheelMass);
-        this.wheels.push({
+        const entry: WheelEntry = {
           wheel,
           axle,
           axleIndex: a,
@@ -151,7 +150,9 @@ export class Vehicle {
           worldX: 0,
           worldY: 0,
           grounded: true,
-        });
+        };
+        this.wheels.push(entry);
+        (this.wheelsByAxle[a] ??= []).push(entry);
       }
     }
   }
@@ -197,22 +198,6 @@ export class Vehicle {
     }
   }
 
-  /** Rebuild tire curves when the surface grip changes. */
-  private applySurface(surface: SurfaceGrip): void {
-    if (Math.abs(surface.grip - this.gripCache) < 0.001 && Math.abs(surface.rolling - this.rollingCache) < 0.001) return;
-    this.gripCache = surface.grip;
-    this.rollingCache = surface.rolling;
-    for (const w of this.wheels) {
-      const base = w.axle.tire;
-      w.wheel.setTire({
-        ...base,
-        longitudinal: new ScaledCurve(base.longitudinal, surface.grip),
-        lateral: new ScaledCurve(base.lateral, surface.grip),
-        rollingResistance: base.rollingResistance + surface.rolling * 0.004,
-      });
-    }
-  }
-
   /** Terrain elevation at a world point — exposed to the physics facade. */
   groundHeightAt(x: number, y: number): number {
     return this.ground(x, y).height;
@@ -243,14 +228,20 @@ export class Vehicle {
   }
 
   /** Called every game tick; the physics itself runs at a fixed 50 Hz. */
-  simulate(snap: VehicleSnapshot, input: CarInput, surface: SurfaceGrip, dt: number): void {
+  simulate(
+    snap: VehicleSnapshot,
+    input: CarInput,
+    surface: SurfaceGrip,
+    dt: number,
+    wheelSurfaceQuery?: (x: number, y: number) => SurfaceGrip,
+  ): void {
     if (!(dt > 0)) return;
     this.acc += Math.min(dt, 0.25);
     if (this.acc > 0.25) this.acc = 0.25;
     let guard = 0;
     while (this.acc >= VEHICLE_STEP && guard++ < 12) {
       this.acc -= VEHICLE_STEP;
-      this.step(snap, input, surface, VEHICLE_STEP);
+      this.step(snap, input, surface, VEHICLE_STEP, wheelSurfaceQuery);
     }
   }
 
@@ -260,9 +251,14 @@ export class Vehicle {
     return { u: snap.vx * c + snap.vy * s, v: -snap.vx * s + snap.vy * c };
   }
 
-  private step(snap: VehicleSnapshot, rawInput: CarInput, surface: SurfaceGrip, dt: number): void {
+  private step(
+    snap: VehicleSnapshot,
+    rawInput: CarInput,
+    surface: SurfaceGrip,
+    dt: number,
+    wheelSurfaceQuery?: (x: number, y: number) => SurfaceGrip,
+  ): void {
     this.prevPose = this.currPose ? { ...this.currPose } : { ...snap };
-    this.applySurface(surface);
     const s = this.settings;
     const mass = s.mass;
     const { u: u0, v: v0 } = this.localVelocity(snap);
@@ -293,7 +289,7 @@ export class Vehicle {
     const rawThrottle = forwardBrake ? 0 : wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
     const rawBrake = forwardBrake ? clamp01(rawInput.throttle) : burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
     const ramps = assistToggles.enabled
-      ? applyPedalRamps(rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this)
+      ? applyPedalRamps(rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this, this.drivenOverload())
       : { throttle: rawThrottle, brake: rawBrake };
     const throttle = ramps.throttle;
     const brake = ramps.brake;
@@ -311,20 +307,36 @@ export class Vehicle {
     // wheels walk the tail around. The spec's tire forces reach an equilibrium
     // too early for that manoeuvre, so add a modest yaw moment in this case.
     const reverseSpin =
-      assistToggles.enabled && throttle < -0.3 && travelSpeed < -2 && Math.abs(rawInput.steer) > 0.5;
+      assistToggles.enabled &&
+      assistToggles.reverseSpin &&
+      throttle < -0.3 &&
+      travelSpeed < -2 &&
+      Math.abs(rawInput.steer) > 0.5;
 
     const slideAngle = Math.atan2(Math.abs(v0), Math.abs(u0));
     const rearLocalX = s.axles[s.axles.length - 1].position;
     const rearU = u0;
-    const rearV = v0 + snap.yawRate * rearLocalX;
+    const rearV = v0 + snap.yawRate * (rearLocalX - s.com.x);
     const rearSlideAngle = Math.atan2(Math.abs(rearV), Math.abs(rearU));
     const slideRate = (slideAngle - this.assists.previousSlideAngle) / dt;
 
     // --- 3..4: assist intentions and steering ---------------------------
     const minTurnRadius = s.turningCircle * 0.5;
-    // The weakest surface under any wheel limits the steer the tires can use.
-    let lateralPeak = 1.05;
+    // Each tire gets the material directly below its own contact ray. Resolve
+    // these before assists so steering uses the weakest actual wheel surface.
+    const cosH = Math.cos(snap.heading);
+    const sinH = Math.sin(snap.heading);
+    for (const w of this.wheels) {
+      w.worldX = snap.x + cosH * w.localX - sinH * w.localY;
+      w.worldY = snap.y + sinH * w.localX + cosH * w.localY;
+      const wheelSurface = wheelSurfaceQuery?.(w.worldX, w.worldY) ?? surface;
+      const extraRolling = wheelSurface.rollingResistance ?? (wheelSurface.rolling * 0.004);
+      w.wheel.setSurface(wheelSurface.grip, extraRolling);
+    }
+    // The weakest surface under any wheel limits steering.
+    let lateralPeak = Infinity;
     for (const w of this.wheels) lateralPeak = Math.min(lateralPeak, w.wheel.lateralPeak);
+    if (!Number.isFinite(lateralPeak)) lateralPeak = 1.05;
     const track = s.axles[0].trackWidth;
     const rollThreshold = track / (2 * Math.max(0.01, s.com.z));
     const rollGrip = rollThreshold < lateralPeak ? role(rollThreshold) : Infinity;
@@ -346,7 +358,8 @@ export class Vehicle {
         minTurnRadius,
         lateralPeakGrip: lateralPeak,
         rollGrip,
-        drivenSlip: this.drivenSlip(),
+        drivenSlip: this.drivenSlip(rawInput.throttle),
+        drivenOverload: this.drivenOverload(),
         dt,
       },
       s.assists,
@@ -383,15 +396,8 @@ export class Vehicle {
     // --- 5: wheel contacts, spring/damper, anti-roll ---------------------
     const centerGround = this.ground(snap.x, snap.y);
     const wheelbase = s.axles[0].position - s.axles[s.axles.length - 1].position;
-    const cosH = Math.cos(snap.heading);
-    const sinH = Math.sin(snap.heading);
-
     for (const w of this.wheels) {
-      const wx = snap.x + cosH * w.localX - sinH * w.localY;
-      const wy = snap.y + sinH * w.localX + cosH * w.localY;
-      const gh = this.ground(wx, wy);
-      w.worldX = wx;
-      w.worldY = wy;
+      const gh = this.ground(w.worldX, w.worldY);
       w.groundSample = gh;
 
       // Ray from the suspension mount down to the terrain. Pitch/roll tilt
@@ -400,10 +406,18 @@ export class Vehicle {
         snap.z + w.axle.mountHeight + snap.pitch * w.localX + snap.roll * w.localY;
       const springLength = Math.max(0, mountZ - gh.height - w.axle.wheelRadius);
       w.compression = clamp(w.axle.suspensionTravel - springLength, 0, w.axle.suspensionTravel);
-      const mountVz = snap.vz + snap.pitchRate * w.localX + snap.rollRate * w.localY;
-      // Speed is taken from the contact point, never from spring length change:
-      // a teleport or lift must not produce a huge damper impulse.
-      const compressionSpeed = -mountVz;
+      const armX = w.localX - s.com.x;
+      const armY = w.localY - s.com.y;
+      const pointU = u0 - snap.yawRate * armY;
+      const pointV = v0 + snap.yawRate * armX;
+      const pointWorldVx = pointU * cosH - pointV * sinH;
+      const pointWorldVy = pointU * sinH + pointV * cosH;
+      const mountVz = snap.vz + snap.pitchRate * armX + snap.rollRate * armY;
+      // Ground-relative contact speed avoids damper kicks from driving over a
+      // slope and uses the terrain normal to measure the ray's shortening.
+      const groundVz = gh.gx * pointWorldVx + gh.gy * pointWorldVy;
+      const normalLength = Math.hypot(gh.gx, gh.gy, 1);
+      const compressionSpeed = -(mountVz - groundVz) / normalLength;
       w.grounded = w.compression > 1e-4;
       const maxSpringForce = mass * GRAVITY * 2; // cap a DEM spike / hard landing
       w.suspensionForce = w.grounded
@@ -473,7 +487,7 @@ export class Vehicle {
 
     for (let a = 0; a < s.axles.length; a++) {
       const axle = s.axles[a];
-      const axleWheels = this.wheels.filter((w) => w.axleIndex === a);
+      const axleWheels = this.wheelsByAxle[a] ?? [];
       const isRearAxle = axle.position < 0;
       let driveShare = axle.driveShare / totalDriveShare;
       if (burnoutToRear > 0) {
@@ -482,6 +496,21 @@ export class Vehicle {
       let axleTorque = driveOut.torque * driveShare;
       if (isRearAxle) axleTorque *= assistOut.driftDrive;
       axleTorque *= fade(1, assistOut.tractionScale, assistOut.traction);
+      // Keep a driven axle at the strongest tire's peak torque. The weaker
+      // wheel is then handled by the differential/traction brake; requested
+      // drift intent is the only route past the peak.
+      if (assistOut.traction > 0 && axleWheels.length === 2) {
+        const peak = 2 * Math.max(
+          axleWheels[0].wheel.peakTorque(axleWheels[0].load),
+          axleWheels[1].wheel.peakTorque(axleWheels[1].load),
+        );
+        const meanRollingSpeed = (axleWheels[0].wheel.forwardSpeed + axleWheels[1].wheel.forwardSpeed) * 0.5;
+        const againstRoll = axleTorque * meanRollingSpeed < 0;
+        if (peak > 0 && Math.abs(axleTorque) > peak && !againstRoll) {
+          const limited = lerp(peak * Math.sign(axleTorque), axleTorque, assistOut.driftIntent);
+          axleTorque = lerp(axleTorque, limited, assistOut.traction);
+        }
+      }
 
       let [leftT, rightT] = splitAxleTorque(
         axleTorque,
@@ -499,6 +528,7 @@ export class Vehicle {
         antiLock: assistOut.antiLock,
         corneringBrakes: isRearAxle ? assistOut.corneringBrakes : 0,
         driftGrip: isRearAxle ? assistOut.driftGrip : 0,
+        driftIntent: assistOut.driftIntent,
       };
 
       // Full traction brake on this axle (Vehicle Fundamentals 1.6.1): the
@@ -543,11 +573,20 @@ export class Vehicle {
 
       for (let i = 0; i < axleWheels.length; i++) {
         const w = axleWheels[i];
-        const pointU = u0 - snap.yawRate * w.localY;
-        const pointV = v0 + snap.yawRate * w.localX;
+        const armX = w.localX - s.com.x;
+        const armY = w.localY - s.com.y;
+        const pointU = u0 - snap.yawRate * armY;
+        const pointV = v0 + snap.yawRate * armX;
         const forwardSpeed = pointU * Math.cos(w.steerAngle) + pointV * Math.sin(w.steerAngle);
         const sideSpeed = -pointU * Math.sin(w.steerAngle) + pointV * Math.cos(w.steerAngle);
-        const normal: Vec3 = { x: 0, y: 0, z: 1 };
+        const slopeForward = w.groundSample.gx * cosH + w.groundSample.gy * sinH;
+        const slopeRight = -w.groundSample.gx * sinH + w.groundSample.gy * cosH;
+        const normalLength = Math.hypot(slopeForward, slopeRight, 1);
+        const normal: Vec3 = {
+          x: -slopeForward / normalLength,
+          y: -slopeRight / normalLength,
+          z: 1 / normalLength,
+        };
         w.force = w.wheel.simulate(
           {
             forwardSpeed,
@@ -577,7 +616,7 @@ export class Vehicle {
         const sn = Math.sin(w.steerAngle);
         const fxCar = w.force.longitudinal * cs - w.force.lateral * sn;
         const fyCar = w.force.longitudinal * sn + w.force.lateral * cs;
-        yawTorque += w.localX * fyCar - w.localY * fxCar;
+        yawTorque += armX * fyCar - armY * fxCar;
         // Tire forces act at the contact point below the centre of mass, so
         // they create the real weight transfer (squat/dive/roll), not just yaw.
         const contactH = Math.max(0.01, snap.z + s.com.z - w.groundSample.height);
@@ -618,8 +657,8 @@ export class Vehicle {
     for (const w of this.wheels) {
       if (!w.grounded) continue;
       fz += w.suspensionForce;
-      pitchTorque += w.suspensionForce * w.localX;
-      rollTorque += w.suspensionForce * w.localY;
+      pitchTorque += w.suspensionForce * (w.localX - s.com.x);
+      rollTorque += w.suspensionForce * (w.localY - s.com.y);
       groundedCount++;
     }
     snap.vz = clamp(snap.vz + ((fz - mass * GRAVITY) / mass) * dt, -40, 40);
@@ -667,18 +706,22 @@ export class Vehicle {
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.
     const steerDemand = Math.abs(assistOut.steer);
-    const stabilityDamping = !assistToggles.enabled
+    // Both the straight-running damping and the yaw-rate cap are optional
+    // stabilisers outside the tire model; turn them off for raw dynamics.
+    const yawStability = assistToggles.enabled && assistToggles.yawStability;
+    const stabilityDamping = !yawStability
       ? 0
       : rawInput.handbrake || powerSlide > 0 || reverseSpin
         ? 0.08
         : 0.8 + 3.2 * clamp01(1 - steerDemand * 4);
     snap.yawRate *= Math.exp(-stabilityDamping * dt);
     // The rigid body in the spec cannot yaw faster than the tires can supply
-    // centripetal force (v^2/R <= mu*g). Enforce the same bound here so trail
-    // braking cannot spin the car beyond the grip limit.
-    // No artificial yaw limit in clean-physics mode.
-    const yawCap = 6;
-    snap.yawRate = clamp(snap.yawRate, -yawCap, yawCap);
+    // centripetal force (v^2/R <= mu*g). This is a safety bound, not tire
+    // physics, so the optional stabiliser owns it.
+    if (yawStability) {
+      const yawCap = 6;
+      snap.yawRate = clamp(snap.yawRate, -yawCap, yawCap);
+    }
     snap.heading += snap.yawRate * dt;
     snap.x += snap.vx * dt;
     snap.y += snap.vy * dt;
@@ -732,12 +775,11 @@ export class Vehicle {
     if (steerAngle === 0) return 0;
 
     // Velocity of this wheel's mount in the car frame (x forward, y right).
-    const pointU = u - yawRate * w.localY;
-    const pointV = v + yawRate * w.localX;
+    const pointU = u - yawRate * (w.localY - this.settings.com.y);
+    const pointV = v + yawRate * (w.localX - this.settings.com.x);
     const speed = Math.hypot(pointU, pointV);
-    // Line of travel. In a slide it points out of the turn; counter-steer then
-    // lies inside its window by geometry alone.
-    const travelAngle = Math.atan2(pointV, pointU);
+    // Fold the direction for reverse travel, so the same slip window applies.
+    const travelAngle = Math.atan2(pointV * signPos(pointU), Math.abs(pointU));
 
     let f = Math.max(out.steering, out.counterSteer * out.steering);
     f *= inverseLerp(STEER_LIMIT_START_SPEED, STEER_LIMIT_FULL_SPEED, speed)
@@ -775,15 +817,20 @@ export class Vehicle {
     return steer > 0 ? (w.side > 0 ? inner : outer) : w.side > 0 ? -inner : -outer;
   }
 
-  private drivenSlip(): number {
-    let slip = 0;
-    let count = 0;
+  private drivenSlip(throttle: number): number {
+    let slip = -Infinity;
+    const direction = signPos(throttle);
     for (const w of this.wheels) {
       if (w.axle.driveShare <= 0) continue;
-      slip += w.wheel.slipRatio;
-      count++;
+      slip = Math.max(slip, w.wheel.slipRatio * direction);
     }
-    return count ? slip / count : 0;
+    return Number.isFinite(slip) ? slip : 0;
+  }
+
+  private drivenOverload(): number {
+    let overload = 0;
+    for (const w of this.wheels) if (w.axle.driveShare > 0) overload = Math.max(overload, w.wheel.driveOverload);
+    return overload;
   }
 }
 

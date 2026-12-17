@@ -29,7 +29,7 @@ import {
   speedOf,
   type CarDef,
 } from './physics';
-import { aiControl, aiWheelsOff, newAiMemory, type AiParams } from './ai';
+import { aiApplyReset, aiControl, aiWheelsOff, newAiMemory, type AiParams } from './ai';
 
 export interface BenchRun {
   track: string;
@@ -125,10 +125,16 @@ export function benchOne(track: Track, def: CarDef, params: AiParams, dt = 1 / 6
     if (aiWheelsOff(track, car, q.s, params.shoulder, spec) >= 2) offTime += dt;
     topSpeed = Math.max(topSpeed, speedOf(car));
     const controls = aiControl(track, car, q.s, params, memory, dt);
+    if (memory.needsReset) {
+      aiApplyReset(track, car, q.s, memory);
+      continue;
+    }
     const info = surfaceAt(track, q);
+    const wheelSurfaceQuery = (x: number, y: number) =>
+      surfaceParams(surfaceAt(track, queryTrack(track, x, y, q.index, 24)).surface);
     simulateCar(car, controls, surfaceParams(info.surface), dt, {
       gradeForward: slopeForward(track, car.x, car.y, car.heading),
-    });
+    }, wheelSurfaceQuery);
     time += dt;
   }
 

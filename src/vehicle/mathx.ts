@@ -142,6 +142,10 @@ export class ScaledCurve extends Curve {
   at(t: number): number {
     return this.source.at(t) * this.scale;
   }
+
+  peakValue(): number {
+    return this.source.peakValue() * this.scale;
+  }
 }
 
 /** Build a curve from `[rpm, value]` points with monotone tangents. */

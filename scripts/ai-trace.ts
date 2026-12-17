@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { generateCustomTrack, generateTrack, queryTrack, sampleAtS, surfaceAt, surfaceParams, terrainHeightAt } from '../src/track';
 import { parseTrackFile } from '../src/custom';
 import { createCar, resetCar, setActiveCar, setAssistsEnabled, CAR_DEFS, setGroundQuery, simulateCar, speedOf } from '../src/physics';
-import { aiControl, aiWheelsOff, newAiMemory, type AiParams, AI_CANDIDATES, AI_PRESETS } from '../src/ai';
+import { aiApplyReset, aiControl, aiWheelsOff, newAiMemory, type AiParams, AI_CANDIDATES, AI_PRESETS } from '../src/ai';
 
 const trackId = process.argv[2] ?? 'cqjjvxt';
 const carId = process.argv[3] ?? 'vaz-21053';
@@ -51,6 +51,11 @@ for (let step = 0; step < 900 / dt; step++) {
     console.log(`t=${t.toFixed(0).padStart(3)} s=${q.s.toFixed(0).padStart(5)} v=${(speedOf(car) * 3.6).toFixed(0).padStart(3)}km/h tgt=${(mem.debug!.targetSpeed * 3.6).toFixed(0).padStart(3)} off=${off} d=${offset.toFixed(1).padStart(6)} z=${car.z.toFixed(1).padStart(6)} gear=${car.gear}`);
   }
   const ctrl = aiControl(track, car, q.s, params, mem, dt);
+  if (mem.needsReset) {
+    aiApplyReset(track, car, q.s, mem);
+    console.log(`t=${t.toFixed(0)} RESET to s=${q.s.toFixed(0)}`);
+    continue;
+  }
   const info = surfaceAt(track, q);
   const c = Math.cos(car.heading); const sn = Math.sin(car.heading);
   const grade = (terrainHeightAt(track.terrain, car.x + c * 1.2, car.y + sn * 1.2) - terrainHeightAt(track.terrain, car.x - c * 1.2, car.y - sn * 1.2)) / 2.4;

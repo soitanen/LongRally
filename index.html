@@ -66,6 +66,15 @@
           <input type="range" id="assist-val-brakes" min="0" max="1" step="0.05" value="1" />
           <output id="assist-out-brakes">1.00</output>
         </label>
+        <div class="assist-subhead">Поведение</div>
+        <label class="assist-extra" title="Дополнительный момент разворота при заднем ходе с полным рулём">
+          <input type="checkbox" id="assist-on-reverse-spin" checked />
+          <span>Разворот на заднем ходу</span>
+        </label>
+        <label class="assist-extra" title="Гашение рыскания на прямой и ограничение угловой скорости 6 рад/с">
+          <input type="checkbox" id="assist-on-yaw-stability" checked />
+          <span>Стабилизация рыскания</span>
+        </label>
         <label class="assist-param">
           <span>Дальность руля</span>
           <input type="range" id="assist-reach" min="0.7" max="1.2" step="0.05" value="0.7" />
@@ -73,8 +82,8 @@
         </label>
         <label class="assist-param">
           <span>Порог тяги</span>
-          <input type="range" id="assist-slip" min="0.05" max="0.6" step="0.05" value="0.2" />
-          <output id="assist-out-slip">0.20</output>
+          <input type="range" id="assist-slip" min="0.05" max="0.6" step="0.05" value="0.15" />
+          <output id="assist-out-slip">0.15</output>
         </label>
       </div>
 

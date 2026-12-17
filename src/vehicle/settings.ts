@@ -222,7 +222,6 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     damperRate,
     antiRollRate: 0,
     driveShare,
-    limitedSlip: 0.5,
     brakeShare,
     handbrakeShare,
     tire: { ...tire },
@@ -237,7 +236,8 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
 
   return {
     mass,
-    com: { x: (rearAxle - frontAxle) / 2, y: 0, z: 0.45 },
+    // Axle coordinates are +front / -rear; the CoM midpoint has this sign.
+    com: { x: (frontAxle - rearAxle) / 2, y: 0, z: 0.45 },
     turningCircle,
     turnCenter,
     maxBrakeTorque: (spec.brakeForce * tireRadius) / 2,

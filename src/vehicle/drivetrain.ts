@@ -1,5 +1,5 @@
 /**
- * Combustion drivetrain from Vehicle Fundamentals v1.5.0 (/drivetrain/*).
+ * Combustion drivetrain from Vehicle Fundamentals v1.6.4 (/drivetrain/*).
  * Produces drive torque and the driveline inertia felt at the wheels.
  */
 import { clamp, clamp01, inverseLerp, lerp, moveTowards } from './mathx';

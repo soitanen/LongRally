@@ -1262,7 +1262,7 @@ export interface TrackQuery {
 }
 
 /** Nearest centreline point. `hint` is the previous index for a fast local search. */
-export function queryTrack(track: Track, x: number, y: number, hint = -1): TrackQuery {
+export function queryTrack(track: Track, x: number, y: number, hint = -1, hintRadius = 90): TrackQuery {
   const samples = track.samples;
   const n = samples.length;
   let best = Infinity;
@@ -1282,7 +1282,10 @@ export function queryTrack(track: Track, x: number, y: number, hint = -1): Track
   };
 
   if (hint >= 0) {
-    const radius = 90;
+    // A smaller local window is useful for wheel material probes; ordinary
+    // centreline queries keep the wider default. Distant/off-track queries
+    // still fall back to the full search below.
+    const radius = Math.max(0, Math.floor(hintRadius));
     scan(Math.max(0, hint - radius), Math.min(n, hint + radius + 1));
     if (best > 70 * 70) scan(0, n);
   } else {
@@ -1301,17 +1304,15 @@ export function queryTrack(track: Track, x: number, y: number, hint = -1): Track
   };
 }
 
+const SURFACE_PARAMS = {
+  tarmac: { grip: 1.02, rolling: 0.55, rollingResistance: 0, drag: 0.00055, roughness: 0.1, label: 'асфальт' },
+  gravel: { grip: 0.74, rolling: 1.1, rollingResistance: 0.015, drag: 0.0008, roughness: 0.6, label: 'гравий' },
+  grass: { grip: 0.65, rolling: 4.2, rollingResistance: 0.025, drag: 0.0045, roughness: 1, label: 'обочина' },
+  forest: { grip: 0.65, rolling: 9, rollingResistance: 0.04, drag: 0.011, roughness: 1.4, label: 'лес' },
+} as const;
+
 export function surfaceParams(surface: DrivingSurface) {
-  switch (surface) {
-    case 'tarmac':
-      return { grip: 1.02, rolling: 0.55, drag: 0.00055, roughness: 0.1, label: 'асфальт' };
-    case 'gravel':
-      return { grip: 0.74, rolling: 1.1, drag: 0.0008, roughness: 0.6, label: 'гравий' };
-    case 'grass':
-      return { grip: 0.65, rolling: 4.2, drag: 0.0045, roughness: 1, label: 'обочина' };
-    default:
-      return { grip: 0.65, rolling: 9, drag: 0.011, roughness: 1.4, label: 'лес' };
-  }
+  return SURFACE_PARAMS[surface];
 }
 
 export interface SurfaceInfo {

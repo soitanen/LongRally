@@ -49,7 +49,10 @@ export interface CarState {
 
 export interface SurfaceGrip {
   grip: number;
+  /** Gameplay surface scalar retained for audio/visual tuning. */
   rolling: number;
+  /** Additive tire rolling-resistance coefficient from the fundamentals model. */
+  rollingResistance?: number;
   drag: number;
   roughness: number;
 }
@@ -374,14 +377,21 @@ function vehicleFor(car: CarState, spec: CarSpec): Vehicle {
 }
 
 /** Advances the car. Physics runs at a fixed 50 Hz inside the vehicle. */
-export function simulateCar(car: CarState, input: CarInput, surface: SurfaceGrip, dt: number, slope: SlopeInfo = {}): void {
+export function simulateCar(
+  car: CarState,
+  input: CarInput,
+  surface: SurfaceGrip,
+  dt: number,
+  slope: SlopeInfo = {},
+  wheelSurfaceQuery?: (x: number, y: number) => SurfaceGrip,
+): void {
   if (!(dt > 0)) return;
   const spec = activeSpec;
   const v = vehicleFor(car, spec);
   // The ground query reads these two values during this call.
   v.groundState.value = clamp(slope.gradeForward ?? 0, -0.45, 0.45);
   v.groundState.heading = car.heading;
-  v.simulate(car, input, surface, dt);
+  v.simulate(car, input, surface, dt, wheelSurfaceQuery);
 }
 
 /** Diagnostic access to the vehicle instance backing a car. */
