@@ -137,6 +137,7 @@ let selectedProp: number | null = null;
 let propDrag = false;
 let terrainDrag: { c?: number; r?: number; handle?: number; lastY: number } | null = null;
 let hoverNode: { c: number; r: number } | null = null;
+let hoverHandle: number | null = null;
 /** Local editing grid handles, in world metres (may sit between mesh vertices). */
 let gridHandles: Array<{ wx: number; wy: number }> = [];
 let gridCenter: { x: number; y: number } | null = null;
@@ -309,7 +310,7 @@ function createGridPatch(x: number, y: number): void {
   if (btn) btn.textContent = 'Создать локальную сетку (клик по рельефу)';
   state.dirty = true;
   renderer3d?.setEditorGrid(editorGridSegments());
-  toast(`Локальная сетка: ${gridHandles.length} узлов, шаг ${localStep.toFixed(1)} м`);
+  toast(`Локальная сетка: ${gridHandles.length} узлов, шаг ${localStep.toFixed(1)} м. Тяните крестики мышью вверх/вниз`);
 }
 
 /** Rotate the inserted grid around its centre when the angle slider moves. */
@@ -1186,7 +1187,22 @@ function drawRawDem(): void {
   }
   c.restore();
 
-  if (hoverNode && state.tool === 'terrain' && editorTrack) {
+  if (hoverHandle !== null && gridHandles[hoverHandle] && state.tool === 'terrain' && editorTrack) {
+    const h = gridHandles[hoverHandle];
+    const height = terrainHeightAt(editorTrack.terrain, h.wx, h.wy);
+    const sx = (h.wx / Math.max(0.001, state.scale) - cam.x) * cam.zoom + viewW / 2;
+    const sy = (h.wy / Math.max(0.001, state.scale) - cam.y) * cam.zoom + viewH / 2;
+    ctx!.font = 'bold 12px monospace';
+    ctx!.fillStyle = '#10160d';
+    ctx!.fillRect(sx + 8, sy - 26, 82, 20);
+    ctx!.fillStyle = '#bff0ff';
+    ctx!.fillText(`${height.toFixed(2)} м`, sx + 12, sy - 12);
+    ctx!.beginPath();
+    ctx!.arc(sx, sy, 8, 0, Math.PI * 2);
+    ctx!.strokeStyle = '#ffffff';
+    ctx!.lineWidth = 2;
+    ctx!.stroke();
+  } else if (hoverNode && state.tool === 'terrain' && editorTrack) {
     const t = editorTrack.terrain;
     const h = t.heights[hoverNode.r * t.cols + hoverNode.c];
     if (h !== undefined) {
@@ -1705,12 +1721,22 @@ function updateTerrainTip(clientX: number, clientY: number, nx: number, ny: numb
   const py = hit.y / scale;
   let height: number | null = null;
   let marker: { x: number; y: number; z: number } | null = null;
-  const vertex = nearestTerrainVertex(px, py, 12 / scale);
-  if (vertex) {
-    const t = editorTrack.terrain;
-    height = t.heights[vertex.r * t.cols + vertex.c] ?? null;
-    if (height !== null) {
-      marker = { x: t.x0 + vertex.c * t.cell, y: height, z: t.y0 + vertex.r * t.cell };
+  const handle = nearestGridHandle(px, py, Math.max(10, 12 / scale));
+  if (handle !== null) {
+    const h = gridHandles[handle];
+    height = terrainHeightAt(editorTrack.terrain, h.wx, h.wy);
+    marker = { x: h.wx, y: height, z: h.wy };
+    hoverHandle = handle;
+    hoverNode = null;
+  } else {
+    hoverHandle = null;
+    const vertex = nearestTerrainVertex(px, py, 12 / scale);
+    if (vertex) {
+      const t = editorTrack.terrain;
+      height = t.heights[vertex.r * t.cols + vertex.c] ?? null;
+      if (height !== null) {
+        marker = { x: t.x0 + vertex.c * t.cell, y: height, z: t.y0 + vertex.r * t.cell };
+      }
     }
   }
   renderer3d?.setHoveredNode(marker);
@@ -1922,10 +1948,12 @@ function bindUi(): void {
 
     if (state.tool === 'terrain') {
       if (gridPatchMode) { createGridPatch(px, py); return; }
-      const handle = nearestGridHandle(px, py, Math.max(4, localStep * 0.6) / Math.max(0.001, state.scale));
+      const handle = nearestGridHandle(px, py, Math.max(10, (localStep * 0.8) / Math.max(0.001, state.scale)));
       if (handle !== null) {
         pushUndo();
         terrainDrag = { handle, lastY: event.clientY };
+        hoverHandle = handle;
+        hoverNode = null;
         try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
         return;
       }
@@ -1953,6 +1981,7 @@ function bindUi(): void {
   canvas3d.addEventListener('pointerleave', () => {
     document.getElementById('terrain-tip')?.classList.add('hidden');
     renderer3d?.setHoveredNode(null);
+    hoverHandle = null;
   });
   canvas3d.addEventListener('pointermove', (event) => {
     const rect = canvas3d.getBoundingClientRect();
@@ -2161,10 +2190,12 @@ function onPointerDown(event: PointerEvent): void {
       return;
     }
     if (gridPatchMode) { createGridPatch(pos.x, pos.y); return; }
-    const handle = nearestGridHandle(pos.x, pos.y, Math.max(4, (localStep * 0.6) / Math.max(0.001, state.scale)));
+    const handle = nearestGridHandle(pos.x, pos.y, Math.max(10, (localStep * 0.8) / Math.max(0.001, state.scale)));
     if (handle !== null) {
       pushUndo();
       terrainDrag = { handle, lastY: pos.my };
+      hoverHandle = handle;
+      hoverNode = null;
       canvas.setPointerCapture(event.pointerId);
       return;
     }
@@ -2272,7 +2303,10 @@ function onPointerMove(event: PointerEvent): void {
     return;
   }
   if (state.tool === 'terrain') {
-    hoverNode = nearestTerrainVertex(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
+    hoverHandle = nearestGridHandle(pos.x, pos.y, Math.max(10, (localStep * 0.8) / Math.max(0.001, state.scale)));
+    hoverNode = hoverHandle === null
+      ? nearestTerrainVertex(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)))
+      : null;
   }
 
   if (pan) {
