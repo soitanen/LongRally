@@ -11,30 +11,83 @@ function hash(x: number, y: number): number {
   return s - Math.floor(s);
 }
 
+/**
+ * Ground/road material as one texture on the terrain mesh. The road is not a
+ * separate strip any more: it is drawn into the same surface, so it can never
+ * float above or disappear under the heightfield and there is no z-fighting.
+ */
+function buildGroundTexture(track: Track, spanX: number, spanY: number): THREE.CanvasTexture {
+  const t = track.terrain;
+  const w = Math.min(2048, Math.max(256, Math.round(spanX / 2)));
+  const h = Math.min(2048, Math.max(256, Math.round(spanY / 2)));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Natural ground, generated once per 8x8 pixel block (cheap and seamless
+  // enough for the low-poly terrain). Vertex colours are no longer needed.
+  const color = new THREE.Color();
+  for (let py = 0; py < h; py += 8) {
+    for (let px = 0; px < w; px += 8) {
+      const wx = t.x0 + (px / w) * spanX;
+      const wy = t.y0 + (1 - py / h) * spanY;
+      const n = hash(wx * 0.07, wy * 0.07);
+      const n2 = hash(wx * 0.31, wy * 0.31);
+      color.setHSL(0.26 + n * 0.03, 0.34 + n2 * 0.12, 0.20 + n * 0.05 + n2 * 0.03);
+      ctx.fillStyle = `rgb(${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)})`;
+      ctx.fillRect(px, py, 8, 8);
+    }
+  }
+
+  const toPx = (x: number, y: number): [number, number] => [
+    ((x - t.x0) / spanX) * w,
+    (1 - (y - t.y0) / spanY) * h,
+  ];
+  const roadColor = (surface: string): string =>
+    surface === 'tarmac' ? 'rgb(58,58,60)' : 'rgb(150,126,92)';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < track.samples.length - 1; i++) {
+    const a = track.samples[i];
+    const b = track.samples[i + 1];
+    const [ax, ay] = toPx(a.x, a.y);
+    const [bx, by] = toPx(b.x, b.y);
+    const width = Math.max(2, (((a.halfWidth + b.halfWidth) / spanX) * w));
+    ctx.strokeStyle = roadColor(a.surface);
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
 export function buildTerrainMesh(track: Track): THREE.Mesh {
   const t = track.terrain;
   const cols = t.cols;
   const rows = t.rows;
   const count = cols * rows;
   const positions = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
-  const color = new THREE.Color();
+  const uvs = new Float32Array(count * 2);
+  const spanX = (cols - 1) * t.cell;
+  const spanY = (rows - 1) * t.cell;
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       const x = t.x0 + c * t.cell;
       const y = t.y0 + r * t.cell;
-      const h = t.heights[i] ?? 0;
       positions[i * 3] = x;
-      positions[i * 3 + 1] = h;
+      positions[i * 3 + 1] = t.heights[i] ?? 0;
       positions[i * 3 + 2] = y;
-      const n = hash(x * 0.07, y * 0.07);
-      const n2 = hash(x * 0.31, y * 0.31);
-      color.setHSL(0.26 + n * 0.03, 0.34 + n2 * 0.12, 0.20 + n * 0.05 + n2 * 0.03);
-      colors[i * 3] = color.r;
-      colors[i * 3 + 1] = color.g;
-      colors[i * 3 + 2] = color.b;
+      uvs[i * 2] = spanX > 0 ? (x - t.x0) / spanX : 0;
+      uvs[i * 2 + 1] = spanY > 0 ? (y - t.y0) / spanY : 0;
     }
   }
 
@@ -52,11 +105,11 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = new THREE.MeshLambertMaterial({ map: buildGroundTexture(track, spanX, spanY) });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   return mesh;
@@ -171,156 +224,6 @@ export function updateTerrainRegionMesh(
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (d > radius) radius = d;
       }
-    }
-    sphere.radius = radius;
-  }
-}
-
-/** Road vertex positions: two edge points per sample, always just above the terrain. */
-function writeRoadPositions(track: Track, positions: Float32Array, from = 0, to = track.samples.length - 1): void {
-  const samples = track.samples;
-  for (let i = from; i <= to; i++) {
-    const s = samples[i];
-    for (let side = 0; side < 2; side++) {
-      const sign = side === 0 ? 1 : -1;
-      const j = (i * 2 + side) * 3;
-      const vx = s.x + s.nx * s.halfWidth * sign;
-      const vy = s.y + s.ny * s.halfWidth * sign;
-      // The road follows the same triangle surface the physics sees; a tiny
-      // offset only prevents z-fighting. No max() with the sample height:
-      // that used to lift the road above the ground on one side and sink it
-      // into the ground on the other.
-      positions[j] = vx;
-      positions[j + 1] = terrainHeightAt(track, vx, vy) + 0.03;
-      positions[j + 2] = vy;
-    }
-  }
-}
-
-export function buildRoadMesh(track: Track): THREE.Mesh {
-  const samples = track.samples;
-  const n = samples.length;
-  const positions = new Float32Array(n * 2 * 3);
-  const colors = new Float32Array(n * 2 * 3);
-  const color = new THREE.Color();
-
-  for (let i = 0; i < n; i++) {
-    const s = samples[i];
-    for (let side = 0; side < 2; side++) {
-      const j = (i * 2 + side) * 3;
-      if (s.surface === 'tarmac') color.setRGB(0.18, 0.18, 0.19);
-      else color.setRGB(0.42 + (i % 3) * 0.02, 0.36, 0.24);
-      colors[j] = color.r;
-      colors[j + 1] = color.g;
-      colors[j + 2] = color.b;
-    }
-  }
-  writeRoadPositions(track, positions);
-
-  const indices: number[] = [];
-  for (let i = 0; i < n - 1; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    indices.push(a, c, b, b, c, d);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-  return new THREE.Mesh(geo, mat);
-}
-
-/** Editor: refresh the road where the terrain below it changed in place. */
-export function updateRoadMesh(
-  mesh: THREE.Mesh,
-  track: Track,
-  cMin: number,
-  cMax: number,
-  rMin: number,
-  rMax: number,
-): void {
-  const t = track.terrain;
-  const samples = track.samples;
-  const n = samples.length;
-  if (n < 2) return;
-  const geo = mesh.geometry as THREE.BufferGeometry;
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
-  const pa = pos.array as Float32Array;
-  const na = nrm.array as Float32Array;
-  // Same pad as the editor uses when it re-lays the road on the new heights.
-  const pad = 24;
-  const wx0 = t.x0 + cMin * t.cell - pad;
-  const wx1 = t.x0 + cMax * t.cell + pad;
-  const wy0 = t.y0 + rMin * t.cell - pad;
-  const wy1 = t.y0 + rMax * t.cell + pad;
-  let s0 = n;
-  let s1 = -1;
-  for (let i = 0; i < n; i++) {
-    const s = samples[i];
-    if (s.x >= wx0 && s.x <= wx1 && s.y >= wy0 && s.y <= wy1) {
-      if (i < s0) s0 = i;
-      if (i > s1) s1 = i;
-    }
-  }
-  if (s1 < s0) return;
-  writeRoadPositions(track, pa, s0, s1);
-  // Normals of the vertices around the changed samples, mirroring three's
-  // computeVertexNormals (same triangle order, float32 rounding per face).
-  const v0 = Math.max(0, (s0 - 1) * 2);
-  const v1 = Math.min(n * 2 - 1, (s1 + 1) * 2 + 1);
-  for (let v = v0; v <= v1; v++) {
-    na[v * 3] = 0;
-    na[v * 3 + 1] = 0;
-    na[v * 3 + 2] = 0;
-    const si = v >> 1;
-    for (let j = Math.max(0, si - 1); j <= Math.min(n - 2, si); j++) {
-      const a = j * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      for (let half = 0; half < 2; half++) {
-        // Same two triangles and winding as buildRoadMesh: (a, c, b), (b, c, d).
-        const i0 = half === 0 ? a : b;
-        const i1 = c;
-        const i2 = half === 0 ? b : d;
-        if (i0 !== v && i1 !== v && i2 !== v) continue;
-        _tnA.fromArray(pa, i0 * 3);
-        _tnB.fromArray(pa, i1 * 3);
-        _tnC.fromArray(pa, i2 * 3);
-        _tnCB.subVectors(_tnC, _tnB);
-        _tnAB.subVectors(_tnA, _tnB);
-        _tnCB.cross(_tnAB);
-        na[v * 3] += _tnCB.x;
-        na[v * 3 + 1] += _tnCB.y;
-        na[v * 3 + 2] += _tnCB.z;
-      }
-    }
-    const nx = na[v * 3];
-    const ny = na[v * 3 + 1];
-    const nz = na[v * 3 + 2];
-    const scale = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
-    na[v * 3] *= scale;
-    na[v * 3 + 1] *= scale;
-    na[v * 3 + 2] *= scale;
-  }
-  pos.needsUpdate = true;
-  nrm.needsUpdate = true;
-  const sphere = geo.boundingSphere;
-  if (sphere) {
-    let radius = sphere.radius;
-    for (let v = v0; v <= v1; v++) {
-      const dx = pa[v * 3] - sphere.center.x;
-      const dy = pa[v * 3 + 1] - sphere.center.y;
-      const dz = pa[v * 3 + 2] - sphere.center.z;
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d > radius) radius = d;
     }
     sphere.radius = radius;
   }

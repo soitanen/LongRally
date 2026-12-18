@@ -20,6 +20,8 @@ export interface TrackSample {
   surface: SurfaceKind;
   /** Elevation, metres. */
   z: number;
+  /** DEM height under this sample when the stage was first built (author offset base). */
+  demZ?: number;
 }
 
 export interface PaceNote {
@@ -889,6 +891,18 @@ export function sanitizeDemGrid(grid: DemGrid): DemGrid {
 /** Distance (m) over which the terrain blends from the road corridor to the natural surface. */
 const ROAD_BLEND = 90;
 
+/**
+ * Road elevation for a sample. With a DEM it follows the current DEM height
+ * (so editing a DEM node under the road is visible) plus the author's offset
+ * from the point's z. Without a DEM the point z is the absolute elevation.
+ */
+function roadElevation(sm: TrackSample, dem?: DemGrid): number {
+  if (!dem) return sm.z;
+  const now = demHeightAt(dem, sm.x, sm.y) ?? sm.z;
+  if (sm.demZ === undefined) sm.demZ = now;
+  return now + (sm.z - sm.demZ);
+}
+
 function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = [], dem?: DemGrid): Terrain {
   // No median filtering and no smoothing: the editor and the game both use the
   // exact heights the author sees. Bad DEM pixels are corrected by hand.
@@ -922,7 +936,14 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
         const wy = y0 + rr * cell;
         const d = Math.hypot(wx - sm.x, wy - sm.y);
         const idx = rr * cols + cc;
-        if (d < dist[idx]) { dist[idx] = d; roadZ[idx] = sm.z; roadW[idx] = sm.halfWidth ?? 4; }
+        if (d < dist[idx]) {
+          dist[idx] = d;
+          // With a DEM the corridor follows the *current* DEM height at the
+          // road, not the point's baked z. Otherwise editing a DEM node near
+          // the road had no visible effect: the corridor stayed at the old z.
+          roadZ[idx] = roadElevation(sm, dem);
+          roadW[idx] = sm.halfWidth ?? 4;
+        }
       }
     }
   }
@@ -944,7 +965,7 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
         const sm = raw.samples[i];
         sx[k] = sm.x;
         sy[k] = sm.y;
-        sz[k] = sm.z;
+        sz[k] = roadElevation(sm, dem);
         sw[k] = sm.halfWidth ?? 4;
       }
       const bucket = Math.max(cell * 8, 80);

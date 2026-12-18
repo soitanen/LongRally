@@ -5,7 +5,6 @@ import {
   buildCustomRaw,
   extractNotes,
   generateCustomTrack,
-  layRoadOnTerrain,
   refreshTerrainRegion,
   scaleTerrainDem,
   terrainHeightAt,
@@ -934,8 +933,8 @@ let scaledEditorDem: { src: TerrainDemGrid; scale: number; dem: ReturnType<typeo
 
 /**
  * Editor, 3D view: after a relief node moved, recompute only the terrain cells
- * it touches (refreshTerrainRegion mirrors buildTerrain exactly), lay the road
- * on the new heights and patch the terrain/road meshes in place.
+ * it touches (refreshTerrainRegion mirrors buildTerrain exactly) and patch the
+ * terrain mesh in place. The road is part of the mesh texture, so it follows.
  */
 function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): void {
   const track = editorTrack;
@@ -991,17 +990,8 @@ function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): v
         : ([x * scale, y * scale, h, r] as [number, number, number, number]),
   );
   refreshTerrainRegion(terrain, cached.dem, cMin, cMax, rMin, rMax);
-  // Only samples near the patched cells change height (24 m pad matches
-  // updateRoadMesh in meshes.ts).
-  const pad = 24;
-  const near = track.samples.filter(
-    (s) =>
-      s.x >= terrain.x0 + cMin * terrain.cell - pad &&
-      s.x <= terrain.x0 + cMax * terrain.cell + pad &&
-      s.y >= terrain.y0 + rMin * terrain.cell - pad &&
-      s.y <= terrain.y0 + rMax * terrain.cell + pad,
-  );
-  layRoadOnTerrain(near, terrain);
+  // The road is part of the terrain surface now, so there are no separate
+  // sample heights to re-lay after a relief edit.
   renderer3d?.updateTerrainRegion(cMin, cMax, rMin, rMax);
 }
 
