@@ -5,7 +5,21 @@ import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
 import { clamp } from '../math';
-import { buildTerrainMesh, buildTerrainPatches, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt, updateTerrainRegionMesh } from './meshes';
+import {
+  buildTerrainMesh,
+  buildTerrainPatches,
+  buildRoadRibbon,
+  buildTrees,
+  buildProps,
+  buildStageSigns,
+  buildTerrainWire,
+  createTerrainMaterial,
+  buildGroundTextures,
+  disposeGroundTextures,
+  terrainHeightAt,
+  updateTerrainRegionMesh,
+  type GroundTextures,
+} from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
 
@@ -56,6 +70,9 @@ export class Renderer {
   private propsGroup: THREE.Group | null = null;
   private terrainMesh: THREE.Mesh | null = null;
   private patchGroup: THREE.Group | null = null;
+  private roadGroup: THREE.Group | null = null;
+  private groundTextures: GroundTextures | null = null;
+  private terrainMaterial: THREE.MeshStandardMaterial | null = null;
   private currentTrack: Track | null = null;
   private selectionBox: THREE.LineSegments | null = null;
   private resizeToCanvas: boolean;
@@ -203,10 +220,21 @@ export class Renderer {
     });
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => {
+      if (m.userData?.shared) return;
       const map = (m as THREE.MeshBasicMaterial).map;
       if (map) map.dispose();
       m.dispose();
     });
+  }
+
+  private disposeGround(): void {
+    disposeGroundTextures(this.groundTextures);
+    this.groundTextures = null;
+    this.terrainMaterial?.dispose();
+    this.terrainMaterial = null;
+    this.terrainMesh = null;
+    this.patchGroup = null;
+    this.roadGroup = null;
   }
 
   setTrack(track: Track): void {
@@ -215,13 +243,18 @@ export class Renderer {
       this.scene.remove(this.world);
       this.disposeGroup(this.world);
     }
+    this.disposeGround();
     this.currentTrack = track;
     this.world = new THREE.Group();
-    this.terrainMesh = buildTerrainMesh(track);
+    const anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    this.groundTextures = buildGroundTextures(anisotropy);
+    this.terrainMaterial = createTerrainMaterial(this.groundTextures);
+    this.terrainMesh = buildTerrainMesh(track, this.terrainMaterial);
     this.world.add(this.terrainMesh);
-    const groundMap = (this.terrainMesh.material as THREE.MeshLambertMaterial).map ?? null;
-    this.patchGroup = buildTerrainPatches(track, groundMap);
+    this.patchGroup = buildTerrainPatches(track, this.terrainMaterial);
     this.world.add(this.patchGroup);
+    this.roadGroup = buildRoadRibbon(track, this.groundTextures);
+    this.world.add(this.roadGroup);
     this.world.add(buildTrees(track));
     this.propsGroup = buildProps(track);
     this.world.add(this.propsGroup);
@@ -247,8 +280,8 @@ export class Renderer {
       this.world.remove(this.patchGroup);
       this.disposeGroup(this.patchGroup);
     }
-    const groundMap = (this.terrainMesh?.material as THREE.MeshLambertMaterial | undefined)?.map ?? null;
-    this.patchGroup = buildTerrainPatches(this.currentTrack, groundMap);
+    if (!this.terrainMaterial) return;
+    this.patchGroup = buildTerrainPatches(this.currentTrack, this.terrainMaterial);
     this.world.add(this.patchGroup);
   }
 

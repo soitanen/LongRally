@@ -11,72 +11,264 @@ function hash(x: number, y: number): number {
   return s - Math.floor(s);
 }
 
-/**
- * Ground/road material as one texture on the terrain mesh. The road is not a
- * separate strip any more: it is drawn into the same surface, so it can never
- * float above or disappear under the heightfield and there is no z-fighting.
- */
-function buildGroundTexture(track: Track, spanX: number, spanY: number): THREE.CanvasTexture {
-  const t = track.terrain;
-  const w = Math.min(2048, Math.max(256, Math.round(spanX / 2)));
-  const h = Math.min(2048, Math.max(256, Math.round(spanY / 2)));
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+/* ---------- Procedural tiling ground textures ---------- */
 
-  // Natural ground, generated once per 8x8 pixel block (cheap and seamless
-  // enough for the low-poly terrain). Vertex colours are no longer needed.
-  const color = new THREE.Color();
-  for (let py = 0; py < h; py += 8) {
-    for (let px = 0; px < w; px += 8) {
-      const wx = t.x0 + (px / w) * spanX;
-      const wy = t.y0 + (1 - py / h) * spanY;
-      const n = hash(wx * 0.07, wy * 0.07);
-      const n2 = hash(wx * 0.31, wy * 0.31);
-      color.setHSL(0.26 + n * 0.03, 0.34 + n2 * 0.12, 0.20 + n * 0.05 + n2 * 0.03);
-      ctx.fillStyle = `rgb(${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)})`;
-      ctx.fillRect(px, py, 8, 8);
+const TEX_SIZE = 256;
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Seamlessly tiling value noise (period lattice, smooth interpolation). */
+function tileNoise(size: number, period: number, seed: number): Float32Array {
+  const rng = mulberry32(seed);
+  const lattice = new Float32Array(period * period);
+  for (let i = 0; i < lattice.length; i++) lattice[i] = rng();
+  const out = new Float32Array(size * size);
+  const scale = period / size;
+  for (let y = 0; y < size; y++) {
+    const fy = y * scale;
+    const y0 = Math.floor(fy);
+    const ty = fy - y0;
+    const sy = ty * ty * (3 - 2 * ty);
+    const ya = ((y0 % period) + period) % period;
+    const yb = (ya + 1) % period;
+    for (let x = 0; x < size; x++) {
+      const fx = x * scale;
+      const x0 = Math.floor(fx);
+      const tx = fx - x0;
+      const sx = tx * tx * (3 - 2 * tx);
+      const xa = ((x0 % period) + period) % period;
+      const xb = (xa + 1) % period;
+      const v00 = lattice[ya * period + xa];
+      const v10 = lattice[ya * period + xb];
+      const v01 = lattice[yb * period + xa];
+      const v11 = lattice[yb * period + xb];
+      const a = v00 + (v10 - v00) * sx;
+      const b = v01 + (v11 - v01) * sx;
+      out[y * size + x] = a + (b - a) * sy;
     }
   }
+  return out;
+}
 
-  const toPx = (x: number, y: number): [number, number] => [
-    ((x - t.x0) / spanX) * w,
-    (1 - (y - t.y0) / spanY) * h,
-  ];
-  const roadColor = (surface: string): string =>
-    surface === 'tarmac' ? 'rgb(58,58,60)' : 'rgb(150,126,92)';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let i = 0; i < track.samples.length - 1; i++) {
-    const a = track.samples[i];
-    const b = track.samples[i + 1];
-    const [ax, ay] = toPx(a.x, a.y);
-    const [bx, by] = toPx(b.x, b.y);
-    const width = Math.max(2, (((a.halfWidth + b.halfWidth) / spanX) * w));
-    ctx.strokeStyle = roadColor(a.surface);
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
+function paintTexture(
+  size: number,
+  paint: (x: number, y: number, rng: () => number) => [number, number, number],
+  anisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const rng = mulberry32(0x9e3779b9);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const [r, g, b] = paint(x, y, rng);
+      const i = (y * size + x) * 4;
+      img.data[i] = Math.max(0, Math.min(255, r));
+      img.data[i + 1] = Math.max(0, Math.min(255, g));
+      img.data[i + 2] = Math.max(0, Math.min(255, b));
+      img.data[i + 3] = 255;
+    }
   }
-
+  ctx.putImageData(img, 0, 0);
   const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = anisotropy;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
   return texture;
 }
 
-export function buildTerrainMesh(track: Track): THREE.Mesh {
+export interface GroundTextures {
+  grass: THREE.CanvasTexture;
+  dirt: THREE.CanvasTexture;
+  forest: THREE.CanvasTexture;
+  gravel: THREE.CanvasTexture;
+  tarmac: THREE.CanvasTexture;
+}
+
+/** Small seamless procedural textures tiled in world metres (no assets). */
+export function buildGroundTextures(anisotropy: number): GroundTextures {
+  const S = TEX_SIZE;
+  const tex = (seed: number, paint: (n1: number, n2: number, n3: number, fleck: number, x: number, y: number) => [number, number, number]) => {
+    const n1 = tileNoise(S, 6, seed);
+    const n2 = tileNoise(S, 22, seed + 1);
+    const n3 = tileNoise(S, 64, seed + 2);
+    const rng = mulberry32(seed + 99);
+    return paintTexture(S, (x, y) => {
+      const i = y * S + x;
+      return paint(n1[i], n2[i], n3[i], rng(), x, y);
+    }, anisotropy);
+  };
+
+  const grass = tex(101, (n1, n2, n3, fleck) => {
+    const v = 0.5 * n1 + 0.3 * n2 + 0.2 * n3;
+    let r = 44 + v * 34;
+    let g = 78 + v * 52;
+    let b = 26 + v * 22;
+    // Sun-dried patches and darker lush patches.
+    if (n1 < 0.34) {
+      const t = (0.34 - n1) / 0.34;
+      r += 26 * t; g += 12 * t; b -= 2 * t;
+    }
+    if (n2 > 0.7) { g += (n2 - 0.7) * 30; r -= (n2 - 0.7) * 8; }
+    if (fleck > 0.985) { r += 24; g += 26; b += 6; }
+    else if (fleck < 0.012) { r -= 10; g -= 14; b -= 5; }
+    return [r, g, b];
+  });
+
+  const dirt = tex(211, (n1, n2, n3) => {
+    const v = 0.45 * n1 + 0.3 * n2 + 0.25 * n3;
+    let r = 112 + (v - 0.5) * 46;
+    let g = 88 + (v - 0.5) * 38;
+    let b = 58 + (v - 0.5) * 30;
+    if (n3 > 0.64) { const t = (n3 - 0.64) * 2.4; r += 34 * t; g += 28 * t; b += 18 * t; }
+    else if (n3 < 0.36) { const t = (0.36 - n3) * 2.4; r -= 30 * t; g -= 24 * t; b -= 16 * t; }
+    return [r, g, b];
+  });
+
+  const forest = tex(307, (n1, n2, n3, fleck) => {
+    const v = 0.45 * n1 + 0.3 * n2 + 0.25 * n3;
+    let r = 40 + v * 26;
+    let g = 54 + v * 26;
+    let b = 24 + v * 16;
+    if (fleck > 0.975) { r += 34; g += 22; b += 4; }
+    else if (fleck < 0.02) { r -= 12; g -= 14; b -= 7; }
+    return [r, g, b];
+  });
+
+  const gravel = tex(409, (n1, n2, n3, fleck) => {
+    let base = 128 + (n1 - 0.5) * 26 + (n2 - 0.5) * 18;
+    if (n3 > 0.6) base += (n3 - 0.6) * 120;
+    else if (n3 < 0.38) base -= (0.38 - n3) * 110;
+    if (n2 > 0.74) base += 20; // dusty wheel tracks / lighter stones
+    const r = base + 10;
+    const g = base - 2;
+    const b = base - 22;
+    const speck = fleck > 0.988 ? 34 : fleck < 0.01 ? -26 : 0;
+    return [r + speck, g + speck, b + speck];
+  });
+
+  const tarmac = tex(503, (n1, n2, n3, fleck) => {
+    let base = 56 + (n1 - 0.5) * 14 + (n2 - 0.5) * 12 + (n3 - 0.5) * 20;
+    if (n2 > 0.72) base += (n2 - 0.72) * 46;
+    const speck = fleck > 0.992 ? 30 : fleck < 0.012 ? -22 : 0;
+    return [base + speck, base + speck, base + 4 + speck];
+  });
+
+  return { grass, dirt, forest, gravel, tarmac };
+}
+
+export function disposeGroundTextures(tex: GroundTextures | null): void {
+  if (!tex) return;
+  tex.grass.dispose();
+  tex.dirt.dispose();
+  tex.forest.dispose();
+  tex.gravel.dispose();
+  tex.tarmac.dispose();
+}
+
+/** World-space splat weights: [dirt shoulder, forest floor]; the rest is grass. */
+function splatAtXZ(track: Track, x: number, y: number): [number, number] {
+  const t = track.terrain;
+  const edit = t.edit;
+  if (!edit) return [0, 0];
+  const c = Math.max(0, Math.min(t.cols - 1, Math.round((x - t.x0) / t.cell)));
+  const r = Math.max(0, Math.min(t.rows - 1, Math.round((y - t.y0) / t.cell)));
+  const idx = r * t.cols + c;
+  const d = edit.dist[idx];
+  const hw = edit.roadW[idx];
+  const edge = hw + 1.2;
+  const dirt = 1 - smooth01((d - edge) / 11);
+  let forest = smooth01((d - 26) / 38);
+  const n = 0.6 * valueNoise(x / 170, y / 170) + 0.4 * valueNoise(x / 47, y / 47);
+  forest *= smooth01((n - 0.48) / 0.18);
+  forest *= 1 - dirt;
+  return [dirt, forest];
+}
+
+function smooth01(t: number): number {
+  const v = Math.max(0, Math.min(1, t));
+  return v * v * (3 - 2 * v);
+}
+
+function valueNoise(x: number, y: number): number {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const tx = x - x0, ty = y - y0;
+  const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+  const a = hash(x0, y0), b = hash(x0 + 1, y0);
+  const c = hash(x0, y0 + 1), d = hash(x0 + 1, y0 + 1);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+
+/** Shared terrain material: tiles world-space textures and blends splat weights. */
+export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0,
+  });
+  mat.userData.shared = true;
+  mat.customProgramCacheKey = () => 'longrally-terrain-splat-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tGrass = { value: tex.grass };
+    shader.uniforms.tDirt = { value: tex.dirt };
+    shader.uniforms.tForest = { value: tex.forest };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec2 aSplat;\nvarying vec3 vGW;\nvarying vec2 vGSplat;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;\nvGSplat = aSplat;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform sampler2D tGrass;\nuniform sampler2D tDirt;\nuniform sampler2D tForest;\nvarying vec3 vGW;\nvarying vec2 vGSplat;',
+      )
+      .replace(
+        '#include <map_fragment>',
+        [
+          'vec2 wuv = vGW.xz;',
+          'vec3 g1 = texture2D(tGrass, wuv / 3.0).rgb;',
+          'vec3 g2 = texture2D(tGrass, wuv / 13.0 + vec2(0.37, 0.21)).rgb;',
+          'vec3 grass = g1 * (0.66 + 0.62 * g2.g);',
+          'vec3 dirt = texture2D(tDirt, wuv / 2.4).rgb;',
+          'vec3 forest = texture2D(tForest, wuv / 2.8).rgb;',
+          'float dw = clamp(vGSplat.x, 0.0, 1.0);',
+          'float fw = clamp(vGSplat.y, 0.0, 1.0);',
+          'vec3 ground = mix(grass, dirt, dw);',
+          'ground = mix(ground, forest, fw);',
+          'diffuseColor.rgb *= ground;',
+        ].join('\n'),
+      );
+  };
+  return mat;
+}
+
+export function buildTerrainMesh(track: Track, material: THREE.Material): THREE.Mesh {
   const t = track.terrain;
   const cols = t.cols;
   const rows = t.rows;
   const count = cols * rows;
   const positions = new Float32Array(count * 3);
-  const uvs = new Float32Array(count * 2);
-  const spanX = (cols - 1) * t.cell;
-  const spanY = (rows - 1) * t.cell;
+  const splat = new Float32Array(count * 2);
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -86,8 +278,9 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
       positions[i * 3] = x;
       positions[i * 3 + 1] = t.heights[i] ?? 0;
       positions[i * 3 + 2] = y;
-      uvs[i * 2] = spanX > 0 ? (x - t.x0) / spanX : 0;
-      uvs[i * 2 + 1] = spanY > 0 ? (y - t.y0) / spanY : 0;
+      const [dirt, forest] = splatAtXZ(track, x, y);
+      splat[i * 2] = dirt;
+      splat[i * 2 + 1] = forest;
     }
   }
 
@@ -105,12 +298,11 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshLambertMaterial({ map: buildGroundTexture(track, spanX, spanY) });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -471,28 +663,27 @@ export function buildProps(track: Track): THREE.Group {
 /** Locally refined meshes drawn over the coarse 10 m terrain grid. */
 export function buildTerrainPatches(
   track: Track,
-  map: THREE.Texture | null,
+  material: THREE.Material,
 ): THREE.Group {
   const group = new THREE.Group();
   const patches = track.terrain.patches;
   if (!patches?.length) return group;
-  const t = track.terrain;
-  const spanX = (t.cols - 1) * t.cell;
-  const spanY = (t.rows - 1) * t.cell;
   for (const p of patches) {
     const count = p.cols * p.rows;
     const positions = new Float32Array(count * 3);
-    const uvs = new Float32Array(count * 2);
+    const splat = new Float32Array(count * 2);
     for (let r = 0; r < p.rows; r++) {
       for (let c = 0; c < p.cols; c++) {
         const i = r * p.cols + c;
         const x = p.x0 + c * p.cell;
         const y = p.y0 + r * p.cell;
         positions[i * 3] = x;
-        positions[i * 3 + 1] = p.heights[i] ?? 0;
+        // Tiny lift keeps the finer patch above the coarse triangles underneath.
+        positions[i * 3 + 1] = (p.heights[i] ?? 0) + 0.035;
         positions[i * 3 + 2] = y;
-        uvs[i * 2] = spanX > 0 ? (x - t.x0) / spanX : 0;
-        uvs[i * 2 + 1] = spanY > 0 ? (y - t.y0) / spanY : 0;
+        const [dirt, forest] = splatAtXZ(track, x, y);
+        splat[i * 2] = dirt;
+        splat[i * 2 + 1] = forest;
       }
     }
     const indices: number[] = [];
@@ -507,19 +698,108 @@ export function buildTerrainPatches(
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshLambertMaterial({
-      map,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;
     group.add(mesh);
   }
+  return group;
+}
+
+/**
+ * Road ribbon: a textured decal strip that follows the terrain surface. UVs
+ * are in metres so gravel/tarmac tile sharply; outer vertices fade to
+ * transparent so the edges blend into the dirt shoulder.
+ */
+export function buildRoadRibbon(track: Track, tex: GroundTextures): THREE.Group {
+  const group = new THREE.Group();
+  const samples = track.samples;
+  const n = samples.length;
+  if (n < 2) return group;
+  const CROSS = [-1.16, -1.0, 1.0, 1.16];
+  const ALPHA = [0, 1, 1, 0];
+  const materials: Record<string, THREE.MeshStandardMaterial> = {
+    gravel: new THREE.MeshStandardMaterial({
+      map: tex.gravel,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.97,
+      metalness: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    tarmac: new THREE.MeshStandardMaterial({
+      map: tex.tarmac,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.86,
+      metalness: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  };
+
+  let runStart = 0;
+  const buildRun = (from: number, to: number, surface: string): void => {
+    if (to - from < 1) return;
+    const rows = to - from + 1;
+    const positions = new Float32Array(rows * CROSS.length * 3);
+    const uvs = new Float32Array(rows * CROSS.length * 2);
+    const colors = new Float32Array(rows * CROSS.length * 4);
+    for (let k = 0; k < rows; k++) {
+      const sm = samples[from + k];
+      const tile = surface === 'tarmac' ? 4.0 : 2.4;
+      for (let j = 0; j < CROSS.length; j++) {
+        const vi = k * CROSS.length + j;
+        const off = CROSS[j] * sm.halfWidth;
+        const vx = sm.x + sm.nx * off;
+        const vy = sm.y + sm.ny * off;
+        positions[vi * 3] = vx;
+        positions[vi * 3 + 1] = surfaceHeightAt(track.terrain, vx, vy) + 0.08;
+        positions[vi * 3 + 2] = vy;
+        uvs[vi * 2] = off / tile;
+        uvs[vi * 2 + 1] = sm.s / tile;
+        colors[vi * 4] = 1;
+        colors[vi * 4 + 1] = 1;
+        colors[vi * 4 + 2] = 1;
+        colors[vi * 4 + 3] = ALPHA[j];
+      }
+    }
+    const indices: number[] = [];
+    for (let k = 0; k < rows - 1; k++) {
+      for (let j = 0; j < CROSS.length - 1; j++) {
+        const a = k * CROSS.length + j;
+        const b = a + 1;
+        const c = a + CROSS.length;
+        const d = c + 1;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, materials[surface] ?? materials.gravel);
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    group.add(mesh);
+  };
+
+  for (let i = 1; i < n; i++) {
+    if (samples[i].surface !== samples[runStart].surface) {
+      buildRun(runStart, i, samples[runStart].surface);
+      runStart = i;
+    }
+  }
+  buildRun(runStart, n - 1, samples[runStart].surface);
   return group;
 }
 
