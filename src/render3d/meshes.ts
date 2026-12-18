@@ -468,6 +468,61 @@ export function buildProps(track: Track): THREE.Group {
   return group;
 }
 
+/** Locally refined meshes drawn over the coarse 10 m terrain grid. */
+export function buildTerrainPatches(
+  track: Track,
+  map: THREE.Texture | null,
+): THREE.Group {
+  const group = new THREE.Group();
+  const patches = track.terrain.patches;
+  if (!patches?.length) return group;
+  const t = track.terrain;
+  const spanX = (t.cols - 1) * t.cell;
+  const spanY = (t.rows - 1) * t.cell;
+  for (const p of patches) {
+    const count = p.cols * p.rows;
+    const positions = new Float32Array(count * 3);
+    const uvs = new Float32Array(count * 2);
+    for (let r = 0; r < p.rows; r++) {
+      for (let c = 0; c < p.cols; c++) {
+        const i = r * p.cols + c;
+        const x = p.x0 + c * p.cell;
+        const y = p.y0 + r * p.cell;
+        positions[i * 3] = x;
+        positions[i * 3 + 1] = p.heights[i] ?? 0;
+        positions[i * 3 + 2] = y;
+        uvs[i * 2] = spanX > 0 ? (x - t.x0) / spanX : 0;
+        uvs[i * 2 + 1] = spanY > 0 ? (y - t.y0) / spanY : 0;
+      }
+    }
+    const indices: number[] = [];
+    for (let r = 0; r < p.rows - 1; r++) {
+      for (let c = 0; c < p.cols - 1; c++) {
+        const a = r * p.cols + c;
+        const b = a + 1;
+        const d = a + p.cols;
+        const e = d + 1;
+        indices.push(a, d, b, b, d, e);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshLambertMaterial({
+      map,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
 /** Square board side, metres (rally stage signs are about 70 cm). */
 const STAGE_SIGN_SIZE = 0.7;
 

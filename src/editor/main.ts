@@ -10,6 +10,7 @@ import {
   type RawTrack,
   type SurfaceKind,
   type Track,
+  type TerrainPatch,
 } from '../track';
 import {
   blobToDataUrl,
@@ -48,6 +49,7 @@ interface Snapshot {
   terrainPaint: TerrainPaintPoint[];
   terrainDem: TerrainDemGrid | null;
   terrainOffsets: Record<string, number>;
+  terrainPatches: TerrainPatch[];
   props: CustomProp[];
   areas: AreaPolygon[];
   mode: 'image' | 'geo' | 'empty';
@@ -118,6 +120,7 @@ const state = {
   terrainDem: null as TerrainDemGrid | null,
   /** Author's height edits at terrain vertices, keyed by world 10 m cell. */
   terrainOffsets: {} as Record<string, number>,
+  terrainPatches: [] as TerrainPatch[],
   brushRadius: 25,
   brushStrength: 2,
   props: [] as CustomProp[],
@@ -139,7 +142,7 @@ let terrainDrag: { c?: number; r?: number; handle?: number; lastY: number } | nu
 let hoverNode: { c: number; r: number } | null = null;
 let hoverHandle: number | null = null;
 /** Local editing grid handles, in world metres (may sit between mesh vertices). */
-let gridHandles: Array<{ wx: number; wy: number }> = [];
+let gridHandles: Array<{ wx: number; wy: number; patch: number; index: number }> = [];
 let gridCenter: { x: number; y: number } | null = null;
 let gridHalf = 0;
 let localStep = 10; // metres; the terrain mesh is 10 m, a finer patch cannot show up in it
@@ -259,6 +262,7 @@ function rebuildEditorModel(): void {
         terrainPaint: state.terrainPaint,
         terrainDem: state.terrainDem as any,
         terrainOffsets: offsetArray(),
+        terrainPatches: state.terrainPatches,
         props: state.props,
         areas: state.areas,
         trees: reuseTrees,
@@ -279,7 +283,7 @@ function rebuildEditorModel(): void {
   }
 }
 
-/** Create a rotated local grid; handles may sit between terrain vertices. */
+/** Create a rotated fine-grid patch: real geometry, not just coarse handles. */
 function createGridPatch(x: number, y: number): void {
   const terrain = editorTrack?.terrain;
   if (!terrain) {
@@ -294,23 +298,51 @@ function createGridPatch(x: number, y: number): void {
   gridHalf = Math.min(12, Math.max(1, Math.round(12 / Math.max(2, localStep))));
   gridCenter = { x: x * scale, y: y * scale };
   lastGridAngle = localAngle;
-  gridHandles = [];
+
+  const points: Array<{ wx: number; wy: number }> = [];
   for (let j = -gridHalf; j <= gridHalf; j++) {
     for (let i = -gridHalf; i <= gridHalf; i++) {
       const dx = i * localStep;
       const dy = j * localStep;
-      gridHandles.push({
+      points.push({
         wx: gridCenter.x + dx * cos - dy * sin,
         wy: gridCenter.y + dx * sin + dy * cos,
       });
     }
   }
+  const cell = localStep;
+  const x0 = Math.floor((Math.min(...points.map((p) => p.wx)) - cell) / cell) * cell;
+  const y0 = Math.floor((Math.min(...points.map((p) => p.wy)) - cell) / cell) * cell;
+  const x1 = Math.max(...points.map((p) => p.wx)) + cell;
+  const y1 = Math.max(...points.map((p) => p.wy)) + cell;
+  const cols = Math.max(2, Math.round((x1 - x0) / cell) + 1);
+  const rows = Math.max(2, Math.round((y1 - y0) / cell) + 1);
+  const heights: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      heights.push(terrainHeightAt(terrain, x0 + c * cell, y0 + r * cell));
+    }
+  }
+  const patch: TerrainPatch = { x0, y0, cell, cols, rows, heights };
+  const patchIndex = state.terrainPatches.length;
+  state.terrainPatches.push(patch);
+  terrain.patches = state.terrainPatches;
+  gridHandles = points.map((p) => ({ ...p, patch: patchIndex, index: nearestPatchVertex(patch, p.wx, p.wy) }));
+
   gridPatchMode = false;
   const btn = document.getElementById('btn-grid-patch');
   if (btn) btn.textContent = 'Создать локальную сетку (клик по рельефу)';
   state.dirty = true;
+  model3dDirty = true;
+  renderer3d?.updateTerrainPatches();
   renderer3d?.setEditorGrid(editorGridSegments());
-  toast(`Локальная сетка: ${gridHandles.length} узлов, шаг ${localStep.toFixed(1)} м. Тяните крестики мышью вверх/вниз`);
+  toast(`Мелкая сетка: ${gridHandles.length} узлов, шаг ${cell.toFixed(1)} м. Тяните крестики вверх/вниз`);
+}
+
+function nearestPatchVertex(p: TerrainPatch, wx: number, wy: number): number {
+  const c = clamp(Math.round((wx - p.x0) / p.cell), 0, p.cols - 1);
+  const r = clamp(Math.round((wy - p.y0) / p.cell), 0, p.rows - 1);
+  return r * p.cols + c;
 }
 
 /** Rotate the inserted grid around its centre when the angle slider moves. */
@@ -322,7 +354,10 @@ function rotateGridHandles(degrees: number): void {
   gridHandles = gridHandles.map((h) => {
     const dx = h.wx - gridCenter!.x;
     const dy = h.wy - gridCenter!.y;
-    return { wx: gridCenter!.x + dx * cos - dy * sin, wy: gridCenter!.y + dx * sin + dy * cos };
+    const wx = gridCenter!.x + dx * cos - dy * sin;
+    const wy = gridCenter!.y + dx * sin + dy * cos;
+    const patch = state.terrainPatches[h.patch];
+    return patch ? { wx, wy, patch: h.patch, index: nearestPatchVertex(patch, wx, wy) } : h;
   });
   renderer3d?.setEditorGrid(editorGridSegments());
 }
@@ -935,20 +970,24 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   };
 
   if (drag.handle !== undefined && gridHandles[drag.handle]) {
-    // A handle can sit between mesh vertices: spread its movement over the
-    // neighbouring vertices with a smooth falloff. This is what makes a step
-    // smaller than the 10 m terrain cell useful.
+    // Fine grid: move vertices of its own refined patch, with a soft falloff
+    // over the neighbouring fine vertices. This is real extra geometry.
     const h = gridHandles[drag.handle];
-    const radius = Math.max(localStep * 1.5, terrain.cell);
-    for (let r = Math.floor((h.wy - radius - terrain.y0) / terrain.cell);
-      r <= Math.ceil((h.wy + radius - terrain.y0) / terrain.cell); r++) {
-      for (let c = Math.floor((h.wx - radius - terrain.x0) / terrain.cell);
-        c <= Math.ceil((h.wx + radius - terrain.x0) / terrain.cell); c++) {
-        const d = Math.hypot(terrain.x0 + c * terrain.cell - h.wx, terrain.y0 + r * terrain.cell - h.wy);
-        if (d >= radius) continue;
-        const t = 1 - d / radius;
-        liftVertex(c, r, delta * t * t * (3 - 2 * t));
+    const p = state.terrainPatches[h.patch];
+    if (p) {
+      const radius = p.cell * 1.5;
+      const centreC = h.index % p.cols;
+      const centreR = Math.floor(h.index / p.cols);
+      for (let r = Math.max(0, centreR - 2); r <= Math.min(p.rows - 1, centreR + 2); r++) {
+        for (let c = Math.max(0, centreC - 2); c <= Math.min(p.cols - 1, centreC + 2); c++) {
+          const d = Math.hypot(p.x0 + c * p.cell - h.wx, p.y0 + r * p.cell - h.wy);
+          if (d >= radius) continue;
+          const t = 1 - d / radius;
+          p.heights[r * p.cols + c] += delta * t * t * (3 - 2 * t);
+        }
       }
+      terrain.patches = state.terrainPatches;
+      renderer3d?.updateTerrainPatches();
     }
   } else if (drag.c !== undefined && drag.r !== undefined) {
     // Plain tool: move the rendered vertex under the cursor, 1:1.
@@ -1583,6 +1622,7 @@ function snapshot(): Snapshot {
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: cloneTerrainDem(state.terrainDem),
     terrainOffsets: { ...state.terrainOffsets },
+    terrainPatches: state.terrainPatches.map((p) => ({ ...p, heights: [...p.heights] })),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -1605,6 +1645,7 @@ function applySnapshot(snap: Snapshot): void {
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
   state.terrainDem = cloneTerrainDem(snap.terrainDem);
   state.terrainOffsets = { ...(snap.terrainOffsets ?? {}) };
+  state.terrainPatches = (snap.terrainPatches ?? []).map((p) => ({ ...p, heights: [...p.heights] }));
   model3dDirty = true;
   state.props = (snap.props ?? []).map((p) => ({ ...p }));
   state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
@@ -2630,6 +2671,7 @@ async function showBasemap(): Promise<void> {
   state.terrainPaint = [];
   state.terrainDem = null;
   loadOffsets([]);
+  state.terrainPatches = [];
   gridHandles = [];
   gridCenter = null;
   gridHalf = 0;
@@ -2726,6 +2768,7 @@ async function refreshTracks(): Promise<void> {
             terrainPaint: parsed.terrainPaint,
             terrainDem: parsed.terrainDem,
             terrainOffsets: parsed.terrainOffsets,
+            terrainPatches: parsed.terrainPatches,
             props: parsed.props,
             areas: parsed.areas,
             mode: parsed.mode,
@@ -2789,6 +2832,7 @@ async function openSaved(id: string): Promise<void> {
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
     loadOffsets((record as any).terrainOffsets);
+    state.terrainPatches = ((record as any).terrainPatches ?? []).map((p: TerrainPatch) => ({ ...p, heights: [...p.heights] }));
     fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
@@ -2895,6 +2939,7 @@ async function saveTrack(showToast = true): Promise<boolean> {
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
     terrainOffsets: offsetArray(),
+    terrainPatches: state.terrainPatches.map((p) => ({ ...p, heights: [...p.heights] })),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -2944,6 +2989,7 @@ async function exportTrack(): Promise<void> {
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
     terrainOffsets: offsetArray(),
+    terrainPatches: state.terrainPatches.map((p) => ({ ...p, heights: [...p.heights] })),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -2980,6 +3026,7 @@ async function importTrackFile(file: File): Promise<void> {
       terrainPaint: parsed.terrainPaint,
       terrainDem: parsed.terrainDem,
       terrainOffsets: parsed.terrainOffsets,
+      terrainPatches: parsed.terrainPatches,
       props: parsed.props,
       areas: parsed.areas,
       mode: parsed.mode,
@@ -2997,6 +3044,7 @@ async function importTrackFile(file: File): Promise<void> {
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
     loadOffsets((record as any).terrainOffsets);
+    state.terrainPatches = ((record as any).terrainPatches ?? []).map((p: TerrainPatch) => ({ ...p, heights: [...p.heights] }));
     fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
@@ -3123,6 +3171,7 @@ async function setEmptyMode(): Promise<void> {
   state.terrainPaint = [];
   state.terrainDem = null;
   loadOffsets([]);
+  state.terrainPatches = [];
   gridHandles = [];
   gridCenter = null;
   gridHalf = 0;

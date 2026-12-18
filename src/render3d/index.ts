@@ -5,7 +5,7 @@ import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
 import { clamp } from '../math';
-import { buildTerrainMesh, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt, updateTerrainRegionMesh } from './meshes';
+import { buildTerrainMesh, buildTerrainPatches, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt, updateTerrainRegionMesh } from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
 
@@ -55,6 +55,7 @@ export class Renderer {
   private hoverMarker: THREE.Mesh | null = null;
   private propsGroup: THREE.Group | null = null;
   private terrainMesh: THREE.Mesh | null = null;
+  private patchGroup: THREE.Group | null = null;
   private currentTrack: Track | null = null;
   private selectionBox: THREE.LineSegments | null = null;
   private resizeToCanvas: boolean;
@@ -218,6 +219,9 @@ export class Renderer {
     this.world = new THREE.Group();
     this.terrainMesh = buildTerrainMesh(track);
     this.world.add(this.terrainMesh);
+    const groundMap = (this.terrainMesh.material as THREE.MeshLambertMaterial).map ?? null;
+    this.patchGroup = buildTerrainPatches(track, groundMap);
+    this.world.add(this.patchGroup);
     this.world.add(buildTrees(track));
     this.propsGroup = buildProps(track);
     this.world.add(this.propsGroup);
@@ -234,6 +238,18 @@ export class Renderer {
   updateTerrainRegion(c0: number, c1: number, r0: number, r1: number): void {
     if (!this.currentTrack || !this.terrainMesh) return;
     updateTerrainRegionMesh(this.terrainMesh, this.currentTrack, c0, c1, r0, r1);
+  }
+
+  /** Editor: rebuild the small refined-patch meshes after a fine-grid drag. */
+  updateTerrainPatches(): void {
+    if (!this.currentTrack || !this.world) return;
+    if (this.patchGroup) {
+      this.world.remove(this.patchGroup);
+      this.disposeGroup(this.patchGroup);
+    }
+    const groundMap = (this.terrainMesh?.material as THREE.MeshLambertMaterial | undefined)?.map ?? null;
+    this.patchGroup = buildTerrainPatches(this.currentTrack, groundMap);
+    this.world.add(this.patchGroup);
   }
 
   /** Editor: wireframe marker around the currently selected prop. */

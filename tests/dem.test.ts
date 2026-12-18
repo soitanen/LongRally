@@ -137,6 +137,24 @@ assert.ok(Math.abs(terrainHeightAt(whole.terrain, 1730, 120) - terrainHeightAt(t
     'offset was lost on rebuild');
 }
 
+// A locally refined patch adds real sub-10 m geometry, not just coarse handles.
+{
+  const px = 1700;
+  const py = 100;
+  const heights = Array.from({ length: 36 }, (_, i) =>
+    terrainHeightAt(t, px + (i % 6) * 2, py + Math.floor(i / 6) * 2) + (i === 14 ? 20 : 0));
+  const p = { x0: px, y0: py, cell: 2, cols: 6, rows: 6, heights };
+  const patched = generateCustomTrack(
+    { points: pts, scale, halfWidth: 3.8, terrainDem: { ...dem, cells: cells.map((c) => [...c]) }, terrainPatches: [p] } as any,
+    { name: 'dem', seed: 7, customId: 'dem' },
+  );
+  assert.ok(terrainHeightAt(patched.terrain, 1704, 104) - terrainHeightAt(t, 1704, 104) > 10,
+    'fine patch height is not used by the surface query');
+  assert.ok(Math.abs(terrainHeightAt(patched.terrain, 1700, 100) - t.heights[
+    Math.round((100 - t.y0) / t.cell) * t.cols + Math.round((1700 - t.x0) / t.cell)]) < 0.01,
+    'patch boundary must stay on the coarse surface');
+}
+
 // Old tracks with radius-blended extra nodes are migrated to vertex offsets.
 {
   const legacyExtra = patch((i, j) => (i === 0 && j === 0 ? 10 : 0));

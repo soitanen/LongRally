@@ -88,6 +88,18 @@ export interface Terrain {
   edit?: TerrainEditBase;
   /** Author's height offsets at terrain vertices: [world x, world y, delta]. */
   offsets?: Array<[number, number, number]>;
+  /** Locally refined height patches (2–10 m cells) over the coarse 10 m grid. */
+  patches?: TerrainPatch[];
+}
+
+/** A locally refined, axis-aligned patch of the heightfield. */
+export interface TerrainPatch {
+  x0: number;
+  y0: number;
+  cell: number;
+  cols: number;
+  rows: number;
+  heights: number[];
 }
 
 export interface Track {
@@ -934,6 +946,7 @@ function buildTerrain(
   paint: Array<{x:number;y:number;z:number;r:number}> = [],
   dem?: DemGrid,
   offsets?: Array<[number, number, number]>,
+  patches?: TerrainPatch[],
 ): Terrain {
   // No median filtering and no smoothing: the editor and the game both use the
   // exact heights the author sees. Bad DEM pixels are corrected by hand.
@@ -1109,7 +1122,7 @@ function buildTerrain(
   applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], 0, cols - 1, 0, rows - 1);
   applyHeightOffsets(heights, x0, y0, cell, cols, rows, offsets);
 
-  return { x0, y0, cell, cols, rows, heights, offsets, edit: { seed, dist, roadZ, roadW, fallback } };
+  return { x0, y0, cell, cols, rows, heights, offsets, patches, edit: { seed, dist, roadZ, roadW, fallback } };
 }
 
 /**
@@ -1273,8 +1286,10 @@ export function scaleTerrainDem(dem: DemGrid, scale: number): DemGrid {
  * ground or disappear under it and left the car visually half-submerged.
  * Physics, road placement and the editor all go through this one function.
  */
-export function terrainHeightAt(terrain: Terrain, x: number, y: number): number {
-  const { x0, y0, cell, cols, rows, heights } = terrain;
+function gridHeight(
+  x0: number, y0: number, cell: number, cols: number, rows: number,
+  heights: ArrayLike<number>, x: number, y: number,
+): number {
   const fx = (x - x0) / cell;
   const fy = (y - y0) / cell;
   const c0 = clamp(Math.floor(fx), 0, cols - 1);
@@ -1291,6 +1306,23 @@ export function terrainHeightAt(terrain: Terrain, x: number, y: number): number 
   // Triangle (a,d,b): tx + ty <= 1. Triangle (b,d,e): the other half.
   if (tx + ty <= 1) return h00 * (1 - tx - ty) + h10 * tx + h01 * ty;
   return h11 * (tx + ty - 1) + h10 * (1 - ty) + h01 * (1 - tx);
+}
+
+export function terrainHeightAt(terrain: Terrain, x: number, y: number): number {
+  // Fine patches win over the coarse grid: their vertices are real geometry,
+  // not just handles that move the same 10 m vertices again.
+  const patches = terrain.patches;
+  if (patches) {
+    for (let i = patches.length - 1; i >= 0; i--) {
+      const p = patches[i];
+      const endX = p.x0 + (p.cols - 1) * p.cell;
+      const endY = p.y0 + (p.rows - 1) * p.cell;
+      if (x >= p.x0 && x <= endX && y >= p.y0 && y <= endY) {
+        return gridHeight(p.x0, p.y0, p.cell, p.cols, p.rows, p.heights, x, y);
+      }
+    }
+  }
+  return gridHeight(terrain.x0, terrain.y0, terrain.cell, terrain.cols, terrain.rows, terrain.heights, x, y);
 }
 function pointInPolygon(x: number, y: number, points: Array<{ x: number; y: number }>): boolean {
   let inside = false;
@@ -1528,6 +1560,8 @@ export function generateCustomTrack(
     areas?: TrackArea[];
     /** Author's height offsets at terrain vertices: [world x, world y, delta]. */
     terrainOffsets?: Array<[number, number, number]>;
+    /** Locally refined height patches (real fine geometry). */
+    terrainPatches?: TerrainPatch[];
     /** Reuse a forest from an earlier build of the same geometry (editor). */
     trees?: Tree[];
   },
@@ -1548,7 +1582,7 @@ export function generateCustomTrack(
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
   const paint = (input.terrainPaint ?? []).map(p => ({ x: p.x * input.scale, y: p.y * input.scale, z: p.z, r: p.r * input.scale }));
-  const terrain = buildTerrain(raw, seed, paint, dem as any, input.terrainOffsets);
+  const terrain = buildTerrain(raw, seed, paint, dem as any, input.terrainOffsets, input.terrainPatches);
   layRoadOnTerrain(raw.samples, terrain);
 
   return {
