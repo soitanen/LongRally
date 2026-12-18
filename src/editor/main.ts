@@ -135,12 +135,15 @@ const flyKeys = new Set<string>();
 let lookDrag: { mx: number; my: number } | null = null;
 let selectedProp: number | null = null;
 let propDrag = false;
-let terrainDrag: { c: number; r: number; lastY: number } | null = null;
+let terrainDrag: { c?: number; r?: number; handle?: number; lastY: number } | null = null;
 let hoverNode: { c: number; r: number } | null = null;
-/** Vertices of the local editing grid; these are handles, not DEM nodes. */
-let gridHandles: Array<{ c: number; r: number }> = [];
+/** Local editing grid handles, in world metres (may sit between mesh vertices). */
+let gridHandles: Array<{ wx: number; wy: number }> = [];
+let gridCenter: { x: number; y: number } | null = null;
+let gridHalf = 0;
 let localStep = 10; // metres; the terrain mesh is 10 m, a finer patch cannot show up in it
 let localAngle = 0;
+let lastGridAngle = 0;
 let gridPatchMode = false;
 let editorTrack: Track | null = null;
 let editorBaseProps: Track['props'] = [];
@@ -275,7 +278,7 @@ function rebuildEditorModel(): void {
   }
 }
 
-/** Create a rotated local editing grid whose handles are terrain vertices. */
+/** Create a rotated local grid; handles may sit between terrain vertices. */
 function createGridPatch(x: number, y: number): void {
   const terrain = editorTrack?.terrain;
   if (!terrain) {
@@ -287,22 +290,18 @@ function createGridPatch(x: number, y: number): void {
   const angle = (localAngle * Math.PI) / 180;
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
-  const half = Math.min(16, Math.max(2, Math.floor(12 / localStep)));
-  const used = new Set<string>();
+  gridHalf = Math.min(12, Math.max(1, Math.round(12 / Math.max(2, localStep))));
+  gridCenter = { x: x * scale, y: y * scale };
+  lastGridAngle = localAngle;
   gridHandles = [];
-  for (let j = -half; j <= half; j++) {
-    for (let i = -half; i <= half; i++) {
+  for (let j = -gridHalf; j <= gridHalf; j++) {
+    for (let i = -gridHalf; i <= gridHalf; i++) {
       const dx = i * localStep;
       const dy = j * localStep;
-      const wx = (x + (dx * cos - dy * sin) / scale) * scale;
-      const wy = (y + (dx * sin + dy * cos) / scale) * scale;
-      const c = Math.round((wx - terrain.x0) / terrain.cell);
-      const r = Math.round((wy - terrain.y0) / terrain.cell);
-      if (c < 0 || r < 0 || c >= terrain.cols || r >= terrain.rows) continue;
-      const key = vertexKey(c, r);
-      if (used.has(key)) continue;
-      used.add(key);
-      gridHandles.push({ c, r });
+      gridHandles.push({
+        wx: gridCenter.x + dx * cos - dy * sin,
+        wy: gridCenter.y + dx * sin + dy * cos,
+      });
     }
   }
   gridPatchMode = false;
@@ -310,7 +309,21 @@ function createGridPatch(x: number, y: number): void {
   if (btn) btn.textContent = 'Создать локальную сетку (клик по рельефу)';
   state.dirty = true;
   renderer3d?.setEditorGrid(editorGridSegments());
-  toast(`Локальная сетка: ${gridHandles.length} вершин, шаг ${localStep.toFixed(1)} м`);
+  toast(`Локальная сетка: ${gridHandles.length} узлов, шаг ${localStep.toFixed(1)} м`);
+}
+
+/** Rotate the inserted grid around its centre when the angle slider moves. */
+function rotateGridHandles(degrees: number): void {
+  if (!gridHandles.length || !gridCenter) return;
+  const a = (degrees * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  gridHandles = gridHandles.map((h) => {
+    const dx = h.wx - gridCenter!.x;
+    const dy = h.wy - gridCenter!.y;
+    return { wx: gridCenter!.x + dx * cos - dy * sin, wy: gridCenter!.y + dx * sin + dy * cos };
+  });
+  renderer3d?.setEditorGrid(editorGridSegments());
 }
 
 /** Wire grid over the actual terrain vertices the editor can move. */
@@ -332,11 +345,22 @@ function editorGridSegments(): number[] {
       if (down) segments.push(a[0], a[1], a[2], down[0], down[1], down[2]);
     }
   }
-  // Local grid handles get a second line so they stand out from the base mesh.
-  for (const h of gridHandles) {
-    const a = at(h.c, h.r);
+  // Local grid: lines between neighbouring handles + a small cross at each.
+  const side = gridHalf * 2 + 1;
+  const hp = (i: number): [number, number, number] | null => {
+    const h = gridHandles[i];
+    return h ? [h.wx, terrainHeightAt(t, h.wx, h.wy) + 0.12, h.wy] : null;
+  };
+  for (let i = 0; i < gridHandles.length; i++) {
+    const a = hp(i);
     if (!a) continue;
-    segments.push(a[0] - 2, a[1] + 0.1, a[2], a[0] + 2, a[1] + 0.1, a[2]);
+    if (i % side < side - 1) {
+      const b = hp(i + 1);
+      if (b) segments.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    const below = hp(i + side);
+    if (below) segments.push(a[0], a[1], a[2], below[0], below[1], below[2]);
+    segments.push(a[0] - 1.5, a[1] + 0.15, a[2], a[0] + 1.5, a[1] + 0.15, a[2]);
   }
   return segments;
 }
@@ -873,6 +897,18 @@ function setEditorDemHeight(dem: TerrainDemGrid, c: number, r: number, h: number
   else dem.cells.push([c, r, h]);
 }
 
+/** Closest local-grid handle to an editor-pixel point. */
+function nearestGridHandle(x: number, y: number, radiusPx: number): number | null {
+  const scale = Math.max(0.001, state.scale);
+  let best = -1;
+  let bestD = radiusPx;
+  for (let i = 0; i < gridHandles.length; i++) {
+    const d = Math.hypot(x - gridHandles[i].wx / scale, y - gridHandles[i].wy / scale);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best >= 0 ? best : null;
+}
+
 function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   const drag = terrainDrag;
   const terrain = editorTrack?.terrain;
@@ -880,20 +916,47 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   const dy = drag.lastY - screenY;
   drag.lastY = screenY;
   if (!dy) return;
-  // Drag the actual rendered vertex, 1:1 with the mouse. The offset is kept
-  // separately so a later full rebuild (or DEM re-import) does not lose it.
-  const idx = drag.r * terrain.cols + drag.c;
   const delta = dy * metresPerScreenPx;
-  terrain.heights[idx] = (terrain.heights[idx] ?? 0) + delta;
-  const wx = terrain.x0 + drag.c * terrain.cell;
-  const wy = terrain.y0 + drag.r * terrain.cell;
-  const key = vertexKey(Math.round(wx / TERRAIN_CELL), Math.round(wy / TERRAIN_CELL));
-  setWorldVertexOffset(wx, wy, (state.terrainOffsets[key] ?? 0) + delta);
+  let cMin = terrain.cols;
+  let cMax = -1;
+  let rMin = terrain.rows;
+  let rMax = -1;
+  const liftVertex = (c: number, r: number, amount: number): void => {
+    if (c < 0 || r < 0 || c >= terrain.cols || r >= terrain.rows) return;
+    const idx = r * terrain.cols + c;
+    terrain.heights[idx] = (terrain.heights[idx] ?? 0) + amount;
+    const wx = terrain.x0 + c * terrain.cell;
+    const wy = terrain.y0 + r * terrain.cell;
+    const key = vertexKey(Math.round(wx / TERRAIN_CELL), Math.round(wy / TERRAIN_CELL));
+    setWorldVertexOffset(wx, wy, (state.terrainOffsets[key] ?? 0) + amount);
+    cMin = Math.min(cMin, c); cMax = Math.max(cMax, c);
+    rMin = Math.min(rMin, r); rMax = Math.max(rMax, r);
+  };
+
+  if (drag.handle !== undefined && gridHandles[drag.handle]) {
+    // A handle can sit between mesh vertices: spread its movement over the
+    // neighbouring vertices with a smooth falloff. This is what makes a step
+    // smaller than the 10 m terrain cell useful.
+    const h = gridHandles[drag.handle];
+    const radius = Math.max(localStep * 1.5, terrain.cell);
+    for (let r = Math.floor((h.wy - radius - terrain.y0) / terrain.cell);
+      r <= Math.ceil((h.wy + radius - terrain.y0) / terrain.cell); r++) {
+      for (let c = Math.floor((h.wx - radius - terrain.x0) / terrain.cell);
+        c <= Math.ceil((h.wx + radius - terrain.x0) / terrain.cell); c++) {
+        const d = Math.hypot(terrain.x0 + c * terrain.cell - h.wx, terrain.y0 + r * terrain.cell - h.wy);
+        if (d >= radius) continue;
+        const t = 1 - d / radius;
+        liftVertex(c, r, delta * t * t * (3 - 2 * t));
+      }
+    }
+  } else if (drag.c !== undefined && drag.r !== undefined) {
+    // Plain tool: move the rendered vertex under the cursor, 1:1.
+    liftVertex(drag.c, drag.r, delta);
+  }
   state.dirty = true;
-  renderer3d?.updateTerrainRegion(
-    Math.max(0, drag.c - 1), Math.min(terrain.cols - 1, drag.c + 1),
-    Math.max(0, drag.r - 1), Math.min(terrain.rows - 1, drag.r + 1),
-  );
+  if (cMin <= cMax && rMin <= rMax) {
+    renderer3d?.updateTerrainRegion(cMin - 1, cMax + 1, rMin - 1, rMax + 1);
+  }
   renderer3d?.setEditorGrid(editorGridSegments());
 }
 
@@ -1706,8 +1769,12 @@ function bindUi(): void {
   const angleInput = document.getElementById('local-angle') as HTMLInputElement | null;
   const angleOut = document.getElementById('local-angle-val');
   angleInput?.addEventListener('input', () => {
-    localAngle = Number(angleInput.value);
+    const next = Number(angleInput.value);
+    const delta = next - localAngle;
+    localAngle = next;
+    lastGridAngle += delta;
     if (angleOut) angleOut.textContent = `${localAngle}°`;
+    if (delta && gridHandles.length) rotateGridHandles(delta);
   });
   byId('btn-grid-patch').addEventListener('click', () => {
     gridPatchMode = !gridPatchMode;
@@ -1855,6 +1922,13 @@ function bindUi(): void {
 
     if (state.tool === 'terrain') {
       if (gridPatchMode) { createGridPatch(px, py); return; }
+      const handle = nearestGridHandle(px, py, Math.max(4, localStep * 0.6) / Math.max(0.001, state.scale));
+      if (handle !== null) {
+        pushUndo();
+        terrainDrag = { handle, lastY: event.clientY };
+        try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
+        return;
+      }
       const vertex = nearestTerrainVertex(px, py, Math.max(8, localStep) / Math.max(0.001, state.scale));
       if (!vertex) return;
       pushUndo();
@@ -2087,6 +2161,13 @@ function onPointerDown(event: PointerEvent): void {
       return;
     }
     if (gridPatchMode) { createGridPatch(pos.x, pos.y); return; }
+    const handle = nearestGridHandle(pos.x, pos.y, Math.max(4, (localStep * 0.6) / Math.max(0.001, state.scale)));
+    if (handle !== null) {
+      pushUndo();
+      terrainDrag = { handle, lastY: pos.my };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
     const vertex = nearestTerrainVertex(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
     if (!vertex) {
       toast('Рядом нет вершины рельефа', true);
@@ -2516,6 +2597,8 @@ async function showBasemap(): Promise<void> {
   state.terrainDem = null;
   loadOffsets([]);
   gridHandles = [];
+  gridCenter = null;
+  gridHalf = 0;
   state.selected = null;
   state.hoverPoint = -1;
   state.hoverSegment = -1;
@@ -3007,6 +3090,8 @@ async function setEmptyMode(): Promise<void> {
   state.terrainDem = null;
   loadOffsets([]);
   gridHandles = [];
+  gridCenter = null;
+  gridHalf = 0;
   state.props = [];
   state.areas = [];
   state.mode = 'empty';
