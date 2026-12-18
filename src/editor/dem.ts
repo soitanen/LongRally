@@ -60,15 +60,17 @@ export async function sampleDemHeight(lat: number, lon: number, z = 14): Promise
 }
 
 export async function sampleDemHeights(points: Array<{lat:number;lon:number}>, z = 14, onProgress?: (done:number,total:number)=>void): Promise<Array<number | null>> {
-  const out: Array<number | null> = [];
+  const out: Array<number | null> = new Array(points.length);
   let done = 0;
-  // small concurrency
-  const queue = points.map((p, idx) => ({p, idx}));
+  let next = 0;
+  // small concurrency; a shared index instead of shift() — the grid can hold
+  // tens of thousands of points and shift() is O(n) per item.
   const workers = Array.from({length: 6}, async () => {
-    while (queue.length) {
-      const item = queue.shift();
-      if (!item) break;
-      out[item.idx] = await sampleDemHeight(item.p.lat, item.p.lon, z);
+    while (true) {
+      const i = next++;
+      if (i >= points.length) break;
+      const p = points[i];
+      out[i] = await sampleDemHeight(p.lat, p.lon, z);
       done++;
       onProgress?.(done, points.length);
     }

@@ -138,7 +138,7 @@ let propDrag = false;
 let terrainDrag: { c: number; r: number; lastY: number; extra?: number } | null = null;
 let hoverNode: { c: number; r: number } | null = null;
 let hoverExtra: number | null = null;
-let localStep = 2;
+let localStep = 10; // metres; the terrain mesh is 10 m, a finer patch cannot show up in it
 let localAngle = 0;
 let gridPatchMode = false;
 let editorTrack: Track | null = null;
@@ -258,15 +258,24 @@ function createGridPatch(x: number, y: number): void {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const half = Math.min(16, Math.max(2, Math.floor(12 / localStep)));
-  const radius = Math.max(2, localStep * 0.8);
+  // A patch node covers one lattice cell (radius = step * 0.72 > step / sqrt 2),
+  // so every terrain vertex inside the patch lies within a node radius and the
+  // patch is gone by the next lattice point. The terrain grid is 10 m, so a
+  // finer step would fall between terrain vertices and do nothing.
+  const radius = localStep * 0.72;
   for (let j = -half; j <= half; j++) {
     for (let i = -half; i <= half; i++) {
       const dx = i * localStep;
       const dy = j * localStep;
       const px = x + (dx * cos - dy * sin) / scale;
       const py = y + (dx * sin + dy * cos) / scale;
-      const nearby = nearestDemNode(px, py);
-      const h = nearby ? editorDemHeight(dem, nearby.c, nearby.r) ?? state.points[0]?.z ?? 0 : state.points[0]?.z ?? 0;
+      // The patch starts on the surface the author sees: the terrain mesh
+      // when it is current (it includes the road corridor), otherwise the DEM
+      // interpolated at the node (not the nearest DEM node — that would make
+      // the patch a flat step at one grid node's height).
+      const h = editorTrack && !model3dDirty
+        ? terrainHeightAt(editorTrack.terrain, px * scale, py * scale)
+        : editorDemSampleAt(dem, px, py) ?? state.points[0]?.z ?? 0;
       dem.extra.push([px, py, h, radius]);
     }
   }
@@ -514,39 +523,33 @@ async function pullDemHeights(): Promise<void> {
       const h = heights[i];
       if (Number.isFinite(h as number)) { state.points[i].z = Number(h); ok++; }
     }
-    // DEM only inside a 300 m corridor along the road: the old dense grid
-    // wasted most of its samples on empty land far from the stage.
-    const corridorPx = 300 / Math.max(0.1, state.scale);
-    const distToRoadPx = (x: number, y: number): number => {
-      let best = Infinity;
-      const pts = state.points;
-      for (let i = 0; i < pts.length - 1; i++) {
-        const ax = pts[i].x, ay = pts[i].y;
-        const bx = pts[i + 1].x, by = pts[i + 1].y;
-        const dx = bx - ax, dy = by - ay;
-        const len2 = dx * dx + dy * dy || 1;
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len2));
-        const qx = ax + dx * t, qy = ay + dy * t;
-        const d = (x - qx) * (x - qx) + (y - qy) * (y - qy);
-        if (d < best) best = d;
-      }
-      return Math.sqrt(best);
-    };
-
-    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
-    for (const p of state.points) { minX=Math.min(minX,p.x); minY=Math.min(minY,p.y); maxX=Math.max(maxX,p.x); maxY=Math.max(maxY,p.y); }
-    minX-=corridorPx; minY-=corridorPx; maxX+=corridorPx; maxY+=corridorPx;
-    const cellPx = 30 / Math.max(0.1, state.scale); // ~30 m
-    const cols = Math.max(2, Math.ceil((maxX-minX)/cellPx)+1);
-    const rows = Math.max(2, Math.ceil((maxY-minY)/cellPx)+1);
+    // Sample the DEM over the whole terrain rectangle the game builds
+    // (buildTerrain: raw.bbox + 80 m margin, 10 m base cell). The old 300 m
+    // corridor was narrower than the terrain mesh; beyond it the mesh fell back
+    // to procedural hills and ended in a cliff where the corridor stopped.
+    const raw = buildCustomRaw({ points: state.points, scale: state.scale, halfWidth: state.halfWidth });
+    if (!raw) {
+      toast('Сначала нарисуйте трассу из двух и более точек.', true);
+      return;
+    }
+    const terrainMargin = 80; // mirrors buildTerrain
+    const align = 10; // buildTerrain snaps its grid origin to 10 m
+    const scale = Math.max(0.001, state.scale);
+    const x0m = Math.floor((raw.bbox.x0 - terrainMargin) / align) * align;
+    const y0m = Math.floor((raw.bbox.y0 - terrainMargin) / align) * align;
+    const x1m = Math.ceil((raw.bbox.x1 + terrainMargin) / align) * align;
+    const y1m = Math.ceil((raw.bbox.y1 + terrainMargin) / align) * align;
+    const cellM = 30; // ~30 m DEM cell
+    const cellPx = cellM / scale;
+    const x0 = x0m / scale;
+    const y0 = y0m / scale;
+    const cols = Math.max(2, Math.ceil((x1m - x0m) / cellM) + 1);
+    const rows = Math.max(2, Math.ceil((y1m - y0m) / cellM) + 1);
     const gridPts: Array<{lat:number;lon:number}> = [];
     const gridCells: Array<[number, number]> = [];
     for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) {
-      const x = minX + c * cellPx;
-      const y = minY + r * cellPx;
-      if (distToRoadPx(x, y) > corridorPx) continue;
       gridCells.push([c, r]);
-      gridPts.push(imagePointToLatLon(state.geo!, x, y));
+      gridPts.push(imagePointToLatLon(state.geo!, x0 + c * cellPx, y0 + r * cellPx));
     }
     const gridHeights = await sampleDemHeights(gridPts, 14, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
     const cells: Array<[number, number, number]> = [];
@@ -554,7 +557,7 @@ async function pullDemHeights(): Promise<void> {
       const h = gridHeights[i];
       if (Number.isFinite(h as number)) cells.push([gridCells[i][0], gridCells[i][1], Number(h)]);
     }
-    state.terrainDem = { x0:minX, y0:minY, cell:cellPx, cols, rows, cells };
+    state.terrainDem = { x0, y0, cell:cellPx, cols, rows, cells };
     // A spike can also land directly on a road point; snap such points to the
     // (already filtered) grid beneath them.
     const dem = state.terrainDem;
@@ -791,6 +794,51 @@ function editorDemHeight(dem: TerrainDemGrid, c: number, r: number): number | nu
   const h = cached.map.get(r * dem.cols + c);
   return h === undefined ? null : h;
 }
+/** Bilinear DEM height at an image-pixel position (null when the grid has no data there). */
+function editorDemSampleAt(dem: TerrainDemGrid, x: number, y: number): number | null {
+  const fx = (x - dem.x0) / dem.cell;
+  const fy = (y - dem.y0) / dem.cell;
+  const c0 = Math.floor(fx);
+  const r0 = Math.floor(fy);
+  const tx = clamp(fx - c0, 0, 1);
+  const ty = clamp(fy - r0, 0, 1);
+  const h00 = editorDemHeight(dem, c0, r0);
+  const h10 = editorDemHeight(dem, c0 + 1, r0);
+  const h01 = editorDemHeight(dem, c0, r0 + 1);
+  const h11 = editorDemHeight(dem, c0 + 1, r0 + 1);
+  if (h00 === null || h10 === null || h01 === null || h11 === null) {
+    return editorDemHeight(dem, Math.round(fx), Math.round(fy));
+  }
+  const a = h00 + (h10 - h00) * tx;
+  const b = h01 + (h11 - h01) * tx;
+  return a + (b - a) * ty;
+}
+
+/**
+ * Height for a point added by hand: the road is built through the control
+ * point heights, so on a DEM stage a new point takes the DEM under it instead
+ * of 0 (which would dig the road down to sea level).
+ */
+function pointHeightAt(x: number, y: number): number {
+  const dem = state.terrainDem;
+  if (dem) {
+    const h = editorDemSampleAt(dem, x, y);
+    if (h !== null) return h;
+  }
+  return 0;
+}
+
+/** Legacy points added without a height (z = 0) on a DEM stage take the DEM height. */
+function fixUnsetPointHeights(): void {
+  const dem = state.terrainDem;
+  if (!dem) return;
+  for (const p of state.points) {
+    if (Number.isFinite(p.z) && p.z !== 0) continue;
+    const h = editorDemSampleAt(dem, p.x, p.y);
+    if (h !== null && Math.abs(h) >= 30) p.z = h;
+  }
+}
+
 function bumpDemVersion(dem: TerrainDemGrid): void {
   dem.version = (dem.version ?? 0) + 1;
 }
@@ -931,6 +979,20 @@ function editorDemValues(dem: TerrainDemGrid): number[] {
   return dem.heights ? [...dem.heights] : (dem.cells ?? []).map((c) => c[2]);
 }
 
+/** DEM cell range that is inside the 2D viewport (the grid now covers the whole terrain rect). */
+function demViewRange(dem: TerrainDemGrid): { c0: number; c1: number; r0: number; r1: number } {
+  const left = cam.x - viewW / (2 * cam.zoom);
+  const right = cam.x + viewW / (2 * cam.zoom);
+  const top = cam.y - viewH / (2 * cam.zoom);
+  const bottom = cam.y + viewH / (2 * cam.zoom);
+  return {
+    c0: Math.max(0, Math.floor((left - dem.x0) / dem.cell) - 1),
+    c1: Math.min(dem.cols - 1, Math.ceil((right - dem.x0) / dem.cell) + 1),
+    r0: Math.max(0, Math.floor((top - dem.y0) / dem.cell) - 1),
+    r1: Math.min(dem.rows - 1, Math.ceil((bottom - dem.y0) / dem.cell) + 1),
+  };
+}
+
 function drawReliefOverlay(): void {
   const show = (document.getElementById('show-relief') as HTMLInputElement | null)?.checked;
   if (!show) return;
@@ -941,12 +1003,13 @@ function drawReliefOverlay(): void {
     for (const h of editorDemValues(dem)) { const v=Number(h); if(!Number.isFinite(v)) continue; minZ=Math.min(minZ,v); maxZ=Math.max(maxZ,v); }
     if (!Number.isFinite(minZ)) { minZ=0; maxZ=1; }
     if (maxZ-minZ < 1) { maxZ = minZ+1; }
+    const vr = demViewRange(dem);
     c.save();
     c.translate(viewW / 2, viewH / 2);
     c.scale(cam.zoom, cam.zoom);
     c.translate(-cam.x, -cam.y);
-    for (let r=0;r<dem.rows-1;r++){
-      for (let col=0;col<dem.cols-1;col++){
+    for (let r=vr.r0;r<vr.r1;r++){
+      for (let col=vr.c0;col<vr.c1;col++){
         const z = editorDemHeight(dem, col, r);
         if (z === null) continue;
         c.fillStyle = reliefColor(z, minZ, maxZ);
@@ -957,8 +1020,8 @@ function drawReliefOverlay(): void {
     c.lineWidth = 1 / cam.zoom;
     const step = 10;
     for (let level=Math.ceil(minZ/step)*step; level<=maxZ; level+=step){
-      for (let r=0;r<dem.rows-1;r++){
-        for (let col=0;col<dem.cols-1;col++){
+      for (let r=vr.r0;r<vr.r1;r++){
+        for (let col=vr.c0;col<vr.c1;col++){
           const z = editorDemHeight(dem, col, r);
           const zr = editorDemHeight(dem, col+1, r);
           const zd = editorDemHeight(dem, col, r+1);
@@ -1074,24 +1137,25 @@ function drawRawDem(): void {
   if (!state.terrainDem) return;
   const dem = state.terrainDem;
   const c = ctx!;
+  const vr = demViewRange(dem);
   c.save();
   c.strokeStyle = 'rgba(255,120,60,0.35)';
   c.lineWidth = 1 / cam.zoom;
   c.beginPath();
-  for (let r = 0; r < dem.rows; r++) {
-    c.moveTo(dem.x0, dem.y0 + r * dem.cell);
-    c.lineTo(dem.x0 + (dem.cols - 1) * dem.cell, dem.y0 + r * dem.cell);
+  for (let r = vr.r0; r <= vr.r1; r++) {
+    c.moveTo(dem.x0 + vr.c0 * dem.cell, dem.y0 + r * dem.cell);
+    c.lineTo(dem.x0 + vr.c1 * dem.cell, dem.y0 + r * dem.cell);
   }
-  for (let col = 0; col < dem.cols; col++) {
-    c.moveTo(dem.x0 + col * dem.cell, dem.y0);
-    c.lineTo(dem.x0 + col * dem.cell, dem.y0 + (dem.rows - 1) * dem.cell);
+  for (let col = vr.c0; col <= vr.c1; col++) {
+    c.moveTo(dem.x0 + col * dem.cell, dem.y0 + vr.r0 * dem.cell);
+    c.lineTo(dem.x0 + col * dem.cell, dem.y0 + vr.r1 * dem.cell);
   }
   c.stroke();
   c.font = `${Math.max(8, 9 / cam.zoom)}px monospace`;
   c.fillStyle = '#ffd0a0';
   const step = state.tool === 'terrain' ? 1 : 2;
-  for (let r = 0; r < dem.rows; r += step) {
-    for (let col = 0; col < dem.cols; col += step) {
+  for (let r = vr.r0; r <= vr.r1; r += step) {
+    for (let col = vr.c0; col <= vr.c1; col += step) {
       const h = editorDemHeight(dem, col, r);
       if (h === null) continue;
       if (state.tool === 'terrain') {
@@ -1820,8 +1884,7 @@ function bindUi(): void {
   canvas.addEventListener('dblclick', (event) => {
     if (state.tool === 'terrain' && state.terrainDem) {
       const pos = pointerPosition(event);
-      const h = nearestDemNode(pos.x, pos.y);
-      const value = h ? editorDemHeight(state.terrainDem, h.c, h.r) ?? 0 : state.points[0]?.z ?? 0;
+      const value = editorDemSampleAt(state.terrainDem, pos.x, pos.y) ?? state.points[0]?.z ?? 0;
       pushUndo();
       if (!state.terrainDem.extra) state.terrainDem.extra = [];
       state.terrainDem.extra.push([pos.x, pos.y, value]);
@@ -1891,7 +1954,7 @@ function bindUi(): void {
     }
     if (state.tool === 'trace') {
       pushUndo();
-      state.points.push({ x: px, y: py, surface: state.surface, z: 0, width: state.halfWidth * 2 });
+      state.points.push({ x: px, y: py, surface: state.surface, z: pointHeightAt(px, py), width: state.halfWidth * 2 });
       state.selected = state.points.length - 1;
       state.dirty = true;
       model3dDirty = true;
@@ -2203,7 +2266,7 @@ function onPointerDown(event: PointerEvent): void {
   const insertAt = hitSegment(pos.mx, pos.my);
   if (insertAt >= 0) {
     pushUndo();
-    state.points.splice(insertAt, 0, { x: pos.x, y: pos.y, surface: state.surface, z: 0, width: state.halfWidth * 2 });
+    state.points.splice(insertAt, 0, { x: pos.x, y: pos.y, surface: state.surface, z: pointHeightAt(pos.x, pos.y), width: state.halfWidth * 2 });
     state.selected = insertAt;
     syncPointEditors();
     refreshPreview();
@@ -2213,7 +2276,7 @@ function onPointerDown(event: PointerEvent): void {
 
   if (!insideImage(pos.x, pos.y)) return;
   pushUndo();
-  state.points.push({ x: pos.x, y: pos.y, surface: state.surface, z: 0, width: state.halfWidth * 2 });
+  state.points.push({ x: pos.x, y: pos.y, surface: state.surface, z: pointHeightAt(pos.x, pos.y), width: state.halfWidth * 2 });
   state.selected = state.points.length - 1;
   syncPointEditors();
   refreshPreview();
@@ -2705,6 +2768,7 @@ async function openSaved(id: string): Promise<void> {
     state.geo = record.geo ? { ...record.geo } : null;
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
+    fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
     state.mode = record.mode ?? (record.geo ? 'geo' : record.image ? 'image' : 'empty');
@@ -2908,6 +2972,7 @@ async function importTrackFile(file: File): Promise<void> {
     state.geo = record.geo ? { ...record.geo } : null;
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
+    fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
     state.mode = record.mode ?? (record.geo ? 'geo' : record.image ? 'image' : 'empty');

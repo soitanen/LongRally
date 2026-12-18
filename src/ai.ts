@@ -236,9 +236,9 @@ export function aiControl(
   // reverse gear forever, with no torque left to climb back to the road.
   memory.slowTime = speed < 2.5 ? memory.slowTime + dt : 0;
   memory.reverseCooldown = Math.max(0, memory.reverseCooldown - dt);
-  if (recovery && memory.slowTime > 4) {
-    // Stranded in a ditch: put the car back at the same stage position instead
-    // of letting it sit for the rest of the run.
+  if (memory.slowTime > 4) {
+    // Stranded in a ditch or crawling up an impassable DEM slope: put the car
+    // back on the stage instead of letting it sit for the rest of the run.
     memory.needsReset = true;
     memory.slowTime = 0;
   }

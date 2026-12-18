@@ -761,7 +761,7 @@ export interface DemGrid {
   /** Incremented by the editor when node heights change, to invalidate caches. */
   version?: number;
 }
-const demCellCache = new WeakMap<DemGrid, { version: number; vals: Float64Array }>();
+const demCellCache = new WeakMap<DemGrid, { version: number; vals: Float64Array; any: boolean }>();
 
 function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   const fx = (x - grid.x0) / grid.cell;
@@ -780,38 +780,45 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
       const size = grid.cols * grid.rows;
       const vals = cached && cached.vals.length === size ? cached.vals : new Float64Array(size);
       vals.fill(NaN);
-      for (const [c, r, h] of grid.cells) vals[r * grid.cols + c] = h;
-      cached = { version: grid.version ?? 0, vals };
+      let any = false;
+      for (const [c, r, h] of grid.cells) {
+        if (c < 0 || r < 0 || c >= grid.cols || r >= grid.rows) continue;
+        vals[r * grid.cols + c] = h;
+        any = true;
+      }
+      if (any) {
+        // Nearest-sample fill (multi-source BFS): cells without a sample take
+        // the value of the nearest sampled cell. The DEM then defines one
+        // continuous surface over the whole terrain instead of stopping at the
+        // last sampled cell, which used to leave a cliff where the sampler
+        // (editor corridor) ended.
+        const queue = new Int32Array(size);
+        let head = 0;
+        let tail = 0;
+        for (let i = 0; i < size; i++) if (vals[i] === vals[i]) queue[tail++] = i;
+        while (head < tail) {
+          const i = queue[head++];
+          const r = Math.floor(i / grid.cols);
+          const c = i - r * grid.cols;
+          const v = vals[i];
+          if (c > 0 && vals[i - 1] !== vals[i - 1]) { vals[i - 1] = v; queue[tail++] = i - 1; }
+          if (c < grid.cols - 1 && vals[i + 1] !== vals[i + 1]) { vals[i + 1] = v; queue[tail++] = i + 1; }
+          if (r > 0 && vals[i - grid.cols] !== vals[i - grid.cols]) { vals[i - grid.cols] = v; queue[tail++] = i - grid.cols; }
+          if (r < grid.rows - 1 && vals[i + grid.cols] !== vals[i + grid.cols]) { vals[i + grid.cols] = v; queue[tail++] = i + grid.cols; }
+        }
+      }
+      cached = { version: grid.version ?? 0, vals, any };
       demCellCache.set(grid, cached);
     }
+    if (!cached.any) return null;
     const vals = cached.vals;
     const i00 = vals[rr0 * grid.cols + cc0];
     const i10 = vals[rr0 * grid.cols + c1];
     const i01 = vals[r1 * grid.cols + cc0];
     const i11 = vals[r1 * grid.cols + c1];
-    if (i00 === i00 && i10 === i10 && i01 === i01 && i11 === i11) {
-      const aa = i00 + (i10 - i00) * tx;
-      const bb = i01 + (i11 - i01) * tx;
-      return aa + (bb - aa) * ty;
-    }
-    // Nearest sampled cell in the corridor; null when outside it.
-    // Corners: i00 (cc0,rr0), i10 (c1,rr0), i01 (cc0,r1), i11 (c1,r1).
-    let bestDist = Infinity;
-    let best = null as number | null;
-    if (i00 === i00) { bestDist = (fx - cc0) ** 2 + (fy - rr0) ** 2; best = i00; }
-    if (i10 === i10) {
-      const d = (fx - c1) ** 2 + (fy - rr0) ** 2;
-      if (d < bestDist) { bestDist = d; best = i10; }
-    }
-    if (i01 === i01) {
-      const d = (fx - cc0) ** 2 + (fy - r1) ** 2;
-      if (d < bestDist) { best = i01; }
-    }
-    if (i11 === i11) {
-      const d = (fx - c1) ** 2 + (fy - r1) ** 2;
-      if (d < bestDist) { best = i11; }
-    }
-    return best;
+    const aa = i00 + (i10 - i00) * tx;
+    const bb = i01 + (i11 - i01) * tx;
+    return aa + (bb - aa) * ty;
   }
 
   const heights = grid.heights ?? [];
@@ -878,6 +885,9 @@ export function sanitizeDemGrid(grid: DemGrid): DemGrid {
   }
   return { ...grid, heights: out };
 }
+
+/** Distance (m) over which the terrain blends from the road corridor to the natural surface. */
+const ROAD_BLEND = 90;
 
 function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = [], dem?: DemGrid): Terrain {
   // No median filtering and no smoothing: the editor and the game both use the
@@ -1024,19 +1034,18 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
         base = rz + hills + bumps;
         fallback[idx] = base;
       }
-      const far = clamp((d - 10) / 140, 0, 1);
-      const near = 1 - far;
-      // Slight ditch near road edge.
-      const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
-      let z = rz * (1 - far * 0.85) + base * (far * 0.85) + shoulder;
-      // Flatten a corridor wider than the road itself. Terrain triangles are
-      // up to `cell` metres across, so a vertex just outside the road can still
-      // poke through the road strip. Keep the whole corridor below the road.
-      const flattenRadius = roadW[idx] + Math.max(6, cell * 1.2);
-      // Keep the corridor close to the underlying terrain, not to the linear
-      // interpolation between two control points. A 500 m straight described
-      // by only two points must still follow the hills in between.
-      if (d < flattenRadius) z = base - 0.25;
+      // The road is built through the control point heights (rz): a flat
+      // corridor around the centreline, then the terrain blends back to the
+      // natural surface (DEM, or procedural hills) over ROAD_BLEND metres.
+      // The old blend mixed rz into the DEM with a 0.85 cap and flattened the
+      // corridor to `base - 0.25`, so the road followed the DEM while the
+      // point heights only bulged the terrain 10..150 m away from it.
+      const corridor = roadW[idx] + Math.max(6, cell * 1.2);
+      const t = clamp((d - corridor) / ROAD_BLEND, 0, 1);
+      const blend = t * t * (3 - 2 * t);
+      let z = rz + (base - rz) * blend;
+      // Roadside ditch just outside the corridor, fading out with the blend.
+      z -= 0.45 * clamp((d - corridor) / 12, 0, 1) * (1 - blend);
 
       // Legacy brush points are ignored: relief is edited by DEM nodes only.
       heights[idx] = z;
@@ -1049,7 +1058,19 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
   return { x0, y0, cell, cols, rows, heights, edit: { seed, dist, roadZ, roadW, fallback } };
 }
 
-/** Blend refined DEM nodes into heights, limited to [cMin..cMax] x [rMin..rMax]. */
+/**
+ * Blend refined DEM nodes (the editor's local grid patch) into heights,
+ * limited to [cMin..cMax] x [rMin..rMax].
+ *
+ * The nodes form a fine local grid while the terrain grid is 10 m, so a
+ * terrain vertex takes the normalised weighted average of the nodes around
+ * it (inverse distance, the nearest node dominates). The old code lerped the
+ * nodes one after another with weight 1 - d/r: overlapping nodes cancelled
+ * each other and the result depended on where a terrain vertex happened to
+ * fall between the patch nodes. The patch now covers the vertices within a
+ * node radius fully and fades into the terrain over one terrain cell beyond
+ * it, so its edge is not a cliff.
+ */
 function applyRefinedNodes(
   heights: Float32Array,
   cols: number,
@@ -1063,27 +1084,56 @@ function applyRefinedNodes(
   rMin: number,
   rMax: number,
 ): void {
+  if (!nodes.length || cMin > cMax || rMin > rMax) return;
+  const w = cMax - cMin + 1;
+  const h = rMax - rMin + 1;
+  const sumW = new Float32Array(w * h);
+  const sumH = new Float32Array(w * h);
+  const nearD = new Float32Array(w * h).fill(Infinity);
+  const nearR = new Float32Array(w * h);
+  let touched = false;
   for (const node of nodes) {
     const [ex, ey, eh] = node;
     const radius = node[3] ?? cell * 2.5;
     if (!(radius > 0)) continue;
-    const ec = (ex - x0) / cell;
-    const er = (ey - y0) / cell;
-    // The window follows the node radius (metres), not a fixed 2.5 cells.
-    const span = radius / cell;
-    if (ec + span < cMin || ec - span > cMax || er + span < rMin || er - span > rMax) continue;
-    const c0 = Math.max(cMin, Math.floor(ec - span));
-    const c1 = Math.min(cMax, Math.ceil(ec + span));
-    const r0 = Math.max(rMin, Math.floor(er - span));
-    const r1 = Math.min(rMax, Math.ceil(er + span));
+    // Blend within the node radius, fade out one terrain cell further.
+    const reach = radius + cell;
+    const c0 = Math.max(cMin, Math.floor((ex - reach - x0) / cell));
+    const c1 = Math.min(cMax, Math.ceil((ex + reach - x0) / cell));
+    const r0 = Math.max(rMin, Math.floor((ey - reach - y0) / cell));
+    const r1 = Math.min(rMax, Math.ceil((ey + reach - y0) / cell));
+    if (c0 > c1 || r0 > r1) continue;
     for (let r = r0; r <= r1; r++) {
+      const yy = y0 + r * cell;
       for (let c = c0; c <= c1; c++) {
-        const d = Math.hypot(x0 + c * cell - ex, y0 + r * cell - ey);
-        if (d > radius) continue;
-        const w = 1 - d / radius;
-        const idx = r * cols + c;
-        heights[idx] = heights[idx] * (1 - w) + eh * w;
+        const d = Math.hypot(x0 + c * cell - ex, yy - ey);
+        if (d >= reach) continue;
+        const i = (r - rMin) * w + (c - cMin);
+        const dd = d * d + 0.01;
+        const wt = 1 / (dd * dd);
+        sumW[i] += wt;
+        sumH[i] += wt * eh;
+        if (d < nearD[i]) { nearD[i] = d; nearR[i] = radius; }
+        touched = true;
       }
+    }
+  }
+  if (!touched) return;
+  for (let r = rMin; r <= rMax; r++) {
+    for (let c = cMin; c <= cMax; c++) {
+      const i = (r - rMin) * w + (c - cMin);
+      if (!(sumW[i] > 0)) continue;
+      const surface = sumH[i] / sumW[i];
+      // Full weight inside the nearest node's radius, then a short fade
+      // proportional to that radius (at most one terrain cell): a patch node
+      // covers its lattice cell and is fully gone by the next lattice point,
+      // so a patch does not bleed into the ring of terrain cells around it.
+      const fade = clamp(nearR[i] * 0.3, 2, cell);
+      const t = clamp((nearD[i] - nearR[i]) / fade, 0, 1);
+      const alpha = 1 - t * t * (3 - 2 * t);
+      if (alpha <= 0) continue;
+      const idx = r * cols + c;
+      heights[idx] = heights[idx] * (1 - alpha) + surface * alpha;
     }
   }
 }
@@ -1129,13 +1179,13 @@ export function refreshTerrainRegion(
       } else {
         base = edit.fallback[idx];
       }
-      const far = clamp((d - 10) / 140, 0, 1);
-      const near = 1 - far;
-      // Slight ditch near road edge.
-      const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
-      let z = rz * (1 - far * 0.85) + base * (far * 0.85) + shoulder;
-      const flattenRadius = edit.roadW[idx] + Math.max(6, cell * 1.2);
-      if (d < flattenRadius) z = base - 0.25;
+      // Same road corridor as buildTerrain: flat at the road elevation, then
+      // blending to the base surface over ROAD_BLEND metres.
+      const corridor = edit.roadW[idx] + Math.max(6, cell * 1.2);
+      const t = clamp((d - corridor) / ROAD_BLEND, 0, 1);
+      const blend = t * t * (3 - 2 * t);
+      let z = rz + (base - rz) * blend;
+      z -= 0.45 * clamp((d - corridor) / 12, 0, 1) * (1 - blend);
       heights[idx] = z;
     }
   }
@@ -1384,6 +1434,30 @@ export interface CustomTrackOptions {
   customId: string;
 }
 
+/**
+ * Points added by hand after "DEM heights" stay at z = 0. The road is built
+ * through the control point heights, so on a DEM stage such a point would dig
+ * the road down to sea level; a point without a height takes the DEM height
+ * under it instead. A real 0 is kept when the DEM is at sea level too.
+ */
+export function liftUnsetPointHeights<T extends { x: number; y: number; z?: number }>(
+  points: T[],
+  scale: number,
+  dem: DemGrid | undefined,
+): T[] {
+  if (!dem) return points;
+  let out: T[] | null = null;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (Number.isFinite(p.z) && p.z !== 0) continue;
+    const h = demHeightAt(dem, p.x * scale, p.y * scale);
+    if (h === null || Math.abs(h) < 30) continue;
+    if (!out) out = points.slice();
+    out[i] = { ...p, z: h };
+  }
+  return out ?? points;
+}
+
 /** Fully playable stage from hand-traced points. Throws when the path is unusable. */
 export function generateCustomTrack(
   input: CustomPathInput & {
@@ -1396,7 +1470,8 @@ export function generateCustomTrack(
   },
   options: CustomTrackOptions,
 ): Track {
-  const raw = buildCustomRaw(input);
+  const dem = input.terrainDem ? scaleTerrainDem(input.terrainDem, input.scale) : undefined;
+  const raw = buildCustomRaw({ ...input, points: liftUnsetPointHeights(input.points, input.scale, dem) });
   if (!raw) throw new Error('custom-track-invalid');
 
   const seed = (options.seed >>> 0) || 1;
@@ -1410,7 +1485,6 @@ export function generateCustomTrack(
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
   const paint = (input.terrainPaint ?? []).map(p => ({ x: p.x * input.scale, y: p.y * input.scale, z: p.z, r: p.r * input.scale }));
-  const dem = input.terrainDem ? scaleTerrainDem(input.terrainDem, input.scale) : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
   layRoadOnTerrain(raw.samples, terrain);
 
