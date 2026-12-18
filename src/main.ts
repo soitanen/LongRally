@@ -30,7 +30,7 @@ import {
   type CarState,
 } from './physics';
 import { Renderer, type RenderTrafficCar } from './render3d';
-import { normalizeCarModel, type CarModel } from './carModel';
+import { normalizeCarCameras, normalizeCarModel, type CarModel } from './carModel';
 import { clearBest, formatTime, loadBest, saveBest, type BestRecord, type GhostFrame } from './storage';
 import {
   generateCustomTrack,
@@ -367,6 +367,8 @@ async function loadCarCatalog(): Promise<void> {
             const modelRaw = await mr2.json();
             const model = normalizeCarModel(modelRaw);
             if (model) {
+              const cameras = normalizeCarCameras(raw?.cameras);
+              if (cameras) model.cameras = cameras;
               CAR_MODELS.set(id, model);
               // The vehicle model uses wheel/dimension data from model.json.
               const def = defs.find((d) => d.id === id);

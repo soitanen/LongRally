@@ -3,6 +3,10 @@
   "name": "ВАЗ-21053",
   "drivetrain": "rwd",
   "differential": { "front": "open", "rear": "open" },
+  "cameras": {
+    "hood": { "x": 0.95, "y": 0, "z": 1.22 },
+    "dash": { "x": 0.5, "y": 0, "z": 1.16 }
+  },
   "mass": 1060,
   "wheelbase": 2.424,
   "frontAxle": 1.13,

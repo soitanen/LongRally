@@ -3,6 +3,10 @@
   "name": "Lada Kalina Rally 1600",
   "drivetrain": "fwd",
   "differential": { "front": "lsd", "rear": "open", "lsdStrength": 0.5 },
+  "cameras": {
+    "hood": { "x": 1.15, "y": 0, "z": 1.24 },
+    "dash": { "x": 1.0, "y": 0, "z": 1.18 }
+  },
   "mass": 1080,
   "wheelbase": 2.47,
   "frontAxle": 1.15,

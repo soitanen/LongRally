@@ -422,6 +422,17 @@ export class Renderer {
     group.rotation.z = pitch;
   }
 
+  /** Local hood/dash camera point for the current car (from car.json or model size). */
+  private carCameraPoint(model: CarModel | undefined, mode: number): { x: number; y: number; z: number } {
+    const dims = model?.dimensions;
+    const length = dims?.length ?? 4.3;
+    const height = dims?.height ?? 1.45;
+    const fallbackHood = { x: length * 0.23, y: 0, z: height * 0.78 };
+    const fallbackDash = { x: length * 0.11, y: 0, z: height * 0.80 };
+    const cams = model?.cameras;
+    return mode === 2 ? (cams?.hood ?? fallbackHood) : (cams?.dash ?? fallbackDash);
+  }
+
   private updateCamera(scene: RenderScene): void {
     const cam = scene.camera;
     const mode = clamp(cam.mode | 0, 0, 3);
@@ -431,6 +442,7 @@ export class Renderer {
         this.camera.fov = 65;
         this.camera.updateProjectionMatrix();
       }
+      this.camera.up.set(0, 1, 0);
       this.camera.position.set(cam.replay.pos.x, cam.replay.pos.y, cam.replay.pos.z);
       this.camera.lookAt(cam.replay.look.x, cam.replay.look.y, cam.replay.look.z);
       return;
@@ -439,20 +451,28 @@ export class Renderer {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
-    const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, Math.sin(cam.viewHeading));
-    const up = new THREE.Vector3(0, 1, 0);
-    const focus = new THREE.Vector3(cam.x, cam.z, cam.y);
-
     if (mode >= 2) {
-      // Hood / dashcam: sit on the car and look forward.
-      const along = mode === 2 ? 1.3 : 0.25;
-      const height = mode === 2 ? 1.15 : 0.78;
-      this.camera.position.copy(focus).addScaledVector(forward, along).addScaledVector(up, height);
-      const target = focus.clone().addScaledVector(forward, 30).addScaledVector(up, height + (mode === 2 ? 0.5 : 0.15));
-      this.camera.lookAt(target);
+      // Hood / dash cameras are rigidly attached to the car: local anchor
+      // rotated by heading, pitch and roll, looking along the car's own nose.
+      const c = scene.car;
+      const p = this.carCameraPoint(scene.carModel, mode);
+      const pose = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(-(c.roll || 0), -(c.heading || 0), c.pitch || 0, 'YXZ'),
+      );
+      const offset = new THREE.Vector3(p.x, p.z, p.y).applyQuaternion(pose);
+      const pos = new THREE.Vector3(c.x, c.z, c.y).add(offset);
+      const forward = new THREE.Vector3(1, 0, 0).applyQuaternion(pose);
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(pose);
+      this.camera.position.copy(pos);
+      this.camera.up.copy(up);
+      this.camera.lookAt(pos.clone().add(forward));
       return;
     }
 
+    this.camera.up.set(0, 1, 0);
+    const forward = new THREE.Vector3(Math.cos(cam.viewHeading), 0, Math.sin(cam.viewHeading));
+    const up = new THREE.Vector3(0, 1, 0);
+    const focus = new THREE.Vector3(cam.x, cam.z, cam.y);
     const scale = mode === 1 ? 1.8 : 1;
     const pos = focus.clone()
       .addScaledVector(forward, -cam.distance * scale)
@@ -474,6 +494,9 @@ export class Renderer {
       const carZ = Number.isFinite(c.z)
         ? c.z
         : this.track ? terrainHeightAt(this.track, c.x, c.y) : 0;
+      // Rigid hood/dash cameras have no modelled interior; hide the exterior
+      // shell in those views so body panels never clip into the near plane.
+      this.car.group.visible = Boolean(scene.camera.replay) || scene.camera.mode < 2;
       this.applyPose(this.car.group, c.x, c.y, carZ, c.heading, c.pitch, c.roll);
       animateWheels(this.car.wheels, c.steer, Math.hypot(c.vx, c.vy), dt);
     }

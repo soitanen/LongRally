@@ -93,12 +93,42 @@ function paintTexture(
   return texture;
 }
 
+/** Low-frequency RGB noise used to vary tint and break texture repetition. */
+function makeMacroTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const r = tileNoise(S, 3, 811);
+  const g = tileNoise(S, 7, 823);
+  const b = tileNoise(S, 13, 839);
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(S, S);
+  for (let i = 0; i < S * S; i++) {
+    img.data[i * 4] = Math.round(r[i] * 255);
+    img.data[i * 4 + 1] = Math.round(g[i] * 255);
+    img.data[i * 4 + 2] = Math.round(b[i] * 255);
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export interface GroundTextures {
   grass: THREE.CanvasTexture;
   dirt: THREE.CanvasTexture;
   forest: THREE.CanvasTexture;
   gravel: THREE.CanvasTexture;
   tarmac: THREE.CanvasTexture;
+  macro: THREE.CanvasTexture;
 }
 
 /** Small seamless procedural textures tiled in world metres (no assets). */
@@ -170,7 +200,7 @@ export function buildGroundTextures(anisotropy: number): GroundTextures {
     return [base + speck, base + speck, base + 4 + speck];
   });
 
-  return { grass, dirt, forest, gravel, tarmac };
+  return { grass, dirt, forest, gravel, tarmac, macro: makeMacroTexture() };
 }
 
 export function disposeGroundTextures(tex: GroundTextures | null): void {
@@ -180,6 +210,7 @@ export function disposeGroundTextures(tex: GroundTextures | null): void {
   tex.forest.dispose();
   tex.gravel.dispose();
   tex.tarmac.dispose();
+  tex.macro.dispose();
 }
 
 /** World-space splat weights: [dirt shoulder, forest floor]; the rest is grass. */
@@ -223,11 +254,12 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
     metalness: 0,
   });
   mat.userData.shared = true;
-  mat.customProgramCacheKey = () => 'longrally-terrain-splat-v1';
+  mat.customProgramCacheKey = () => 'longrally-terrain-splat-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.tGrass = { value: tex.grass };
     shader.uniforms.tDirt = { value: tex.dirt };
     shader.uniforms.tForest = { value: tex.forest };
+    shader.uniforms.tMacro = { value: tex.macro };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -240,18 +272,41 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D tGrass;\nuniform sampler2D tDirt;\nuniform sampler2D tForest;\nvarying vec3 vGW;\nvarying vec2 vGSplat;',
+        [
+          '#include <common>',
+          'uniform sampler2D tGrass;',
+          'uniform sampler2D tDirt;',
+          'uniform sampler2D tForest;',
+          'uniform sampler2D tMacro;',
+          'varying vec3 vGW;',
+          'varying vec2 vGSplat;',
+          'mat2 lrRot(float a) { float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
+        ].join('\n'),
       )
       .replace(
         '#include <map_fragment>',
         [
           'vec2 wuv = vGW.xz;',
-          'vec3 g1 = texture2D(tGrass, wuv / 3.0).rgb;',
-          'vec3 g2 = texture2D(tGrass, wuv / 13.0 + vec2(0.37, 0.21)).rgb;',
-          'vec3 grass = g1 * (0.66 + 0.62 * g2.g);',
-          'vec3 dirt = texture2D(tDirt, wuv / 2.4).rgb;',
-          'vec3 forest = texture2D(tForest, wuv / 2.8).rgb;',
-          'float dw = clamp(vGSplat.x, 0.0, 1.0);',
+          'vec3 m1 = texture2D(tMacro, wuv / 230.0).rgb;',
+          'vec3 m2 = texture2D(tMacro, wuv / 43.0 + vec2(0.37, 0.21)).rgb;',
+          // Grass: three rotated/scaled samples so the 3 m tile never reads as a grid.
+          'vec3 g1 = texture2D(tGrass, lrRot(0.0) * wuv / 2.6).rgb;',
+          'vec3 g2 = texture2D(tGrass, lrRot(0.73) * wuv / 5.7).rgb;',
+          'vec3 g3 = texture2D(tGrass, lrRot(2.14) * wuv / 15.0).rgb;',
+          'vec3 grass = mix(g1, g2, 0.38 + 0.28 * m1.b);',
+          'grass *= 0.78 + 0.42 * g3.g;',
+          // Large patches: lush dark green vs sun-dried olive.
+          'vec3 lush = vec3(0.84, 1.05, 0.80);',
+          'vec3 dry = vec3(1.22, 1.05, 0.68);',
+          'float dryness = smoothstep(0.40, 0.74, m1.g + 0.28 * (m2.r - 0.5));',
+          'grass *= mix(lush, dry, 0.85 * dryness);',
+          'vec3 dirt = mix(texture2D(tDirt, lrRot(0.40) * wuv / 2.1).rgb, texture2D(tDirt, lrRot(1.70) * wuv / 4.9).rgb, 0.42);',
+          'dirt *= 0.84 + 0.32 * m2.g;',
+          'vec3 forest = mix(texture2D(tForest, lrRot(0.20) * wuv / 2.5).rgb, texture2D(tForest, lrRot(1.90) * wuv / 6.1).rgb, 0.42);',
+          'forest *= 0.80 + 0.38 * m1.r;',
+          // Natural uneven grass/dirt patches even far from the road.
+          'float meadow = smoothstep(0.62, 0.78, m2.r) * 0.45;',
+          'float dw = clamp(max(vGSplat.x, meadow), 0.0, 1.0);',
           'float fw = clamp(vGSplat.y, 0.0, 1.0);',
           'vec3 ground = mix(grass, dirt, dw);',
           'ground = mix(ground, forest, fw);',
@@ -708,10 +763,46 @@ export function buildTerrainPatches(
   return group;
 }
 
+/** World-space two-layer road texture with macro variation against tiling. */
+function applyRoadTiling(
+  mat: THREE.MeshStandardMaterial,
+  map: THREE.Texture,
+  macro: THREE.Texture,
+  tile: number,
+): void {
+  mat.customProgramCacheKey = () => `longrally-road-${tile}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tRoad = { value: map };
+    shader.uniforms.tMacro = { value: macro };
+    shader.uniforms.uRoadTile = { value: tile };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform sampler2D tRoad;\nuniform sampler2D tMacro;\nuniform float uRoadTile;\nvarying vec3 vGW;\nmat2 lrRot(float a) { float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
+      )
+      .replace(
+        '#include <map_fragment>',
+        [
+          'vec2 wuv = vGW.xz;',
+          'vec3 m1 = texture2D(tMacro, wuv / 170.0).rgb;',
+          'vec3 m2 = texture2D(tMacro, wuv / 37.0 + vec2(0.4, 0.2)).rgb;',
+          'vec3 a = texture2D(tRoad, lrRot(0.25) * wuv / uRoadTile).rgb;',
+          'vec3 b = texture2D(tRoad, lrRot(1.65) * wuv / (uRoadTile * 2.6)).rgb;',
+          'vec3 road = mix(a, b, 0.40 + 0.20 * m1.r);',
+          'road *= 0.80 + 0.36 * (0.55 * m1.g + 0.45 * m2.g);',
+          'diffuseColor.rgb *= road;',
+        ].join('\n'),
+      );
+  };
+}
+
 /**
  * Road ribbon: a textured decal strip that follows the terrain surface. UVs
- * are in metres so gravel/tarmac tile sharply; outer vertices fade to
- * transparent so the edges blend into the dirt shoulder.
+ * are in metres and two rotated samples plus macro noise hide tile repetition;
+ * outer vertices fade to transparent so the edges blend into the dirt shoulder.
  */
 export function buildRoadRibbon(track: Track, tex: GroundTextures): THREE.Group {
   const group = new THREE.Group();
@@ -722,7 +813,6 @@ export function buildRoadRibbon(track: Track, tex: GroundTextures): THREE.Group 
   const ALPHA = [0, 1, 1, 0];
   const materials: Record<string, THREE.MeshStandardMaterial> = {
     gravel: new THREE.MeshStandardMaterial({
-      map: tex.gravel,
       vertexColors: true,
       transparent: true,
       depthWrite: false,
@@ -733,7 +823,6 @@ export function buildRoadRibbon(track: Track, tex: GroundTextures): THREE.Group 
       polygonOffsetUnits: -2,
     }),
     tarmac: new THREE.MeshStandardMaterial({
-      map: tex.tarmac,
       vertexColors: true,
       transparent: true,
       depthWrite: false,
@@ -744,6 +833,8 @@ export function buildRoadRibbon(track: Track, tex: GroundTextures): THREE.Group 
       polygonOffsetUnits: -2,
     }),
   };
+  applyRoadTiling(materials.gravel, tex.gravel, tex.macro, 2.4);
+  applyRoadTiling(materials.tarmac, tex.tarmac, tex.macro, 4.0);
 
   let runStart = 0;
   const buildRun = (from: number, to: number, surface: string): void => {

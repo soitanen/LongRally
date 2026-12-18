@@ -1,9 +1,17 @@
 export type Vec3 = { x: number; y: number; z: number };
 
+/** Rigid cockpit camera anchor: local x forward, y right, z up from ground. */
+export interface CarCameras {
+  hood?: Vec3;
+  dash?: Vec3;
+}
+
 export type CarModel = {
   version?: number;
   name?: string;
   style?: string;
+  /** Per-car hood/dashboard camera positions (from car.json). */
+  cameras?: CarCameras;
   dimensions?: {
     length?: number;
     width?: number;
@@ -50,6 +58,18 @@ export type ModelPart =
 function isNum(v: unknown): v is number { return typeof v === 'number' && Number.isFinite(v); }
 function vec3(v: any, fb: Vec3): Vec3 {
   return { x: isNum(v?.x)?v.x:fb.x, y: isNum(v?.y)?v.y:fb.y, z: isNum(v?.z)?v.z:fb.z };
+}
+
+export function normalizeCarCameras(raw: any): CarCameras | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const read = (v: any): Vec3 | undefined =>
+    v && isNum(v.x) && isNum(v.y) && isNum(v.z) ? { x: v.x, y: v.y, z: v.z } : undefined;
+  const out: CarCameras = {};
+  const hood = read(raw.hood);
+  const dash = read(raw.dash);
+  if (hood) out.hood = hood;
+  if (dash) out.dash = dash;
+  return out.hood || out.dash ? out : undefined;
 }
 
 export function normalizeCarModel(raw: any): CarModel | null {
