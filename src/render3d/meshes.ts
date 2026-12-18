@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { sampleAtS, type Track } from '../track';
+import { sampleAtS, terrainHeightAt as surfaceHeightAt, type Track } from '../track';
 
 /** World (x, height, y) mapping: game X is forward, game Z is up, game Y is screen-right. */
 export function v(x: number, z: number, y: number): THREE.Vector3 {
@@ -186,11 +186,12 @@ function writeRoadPositions(track: Track, positions: Float32Array, from = 0, to 
       const j = (i * 2 + side) * 3;
       const vx = s.x + s.nx * s.halfWidth * sign;
       const vy = s.y + s.ny * s.halfWidth * sign;
-      // The road must always sit above the terrain triangle under it, otherwise
-      // terrain pokes through the tarmac at cell corners.
-      const ground = terrainHeightAt(track, vx, vy);
+      // The road follows the same triangle surface the physics sees; a tiny
+      // offset only prevents z-fighting. No max() with the sample height:
+      // that used to lift the road above the ground on one side and sink it
+      // into the ground on the other.
       positions[j] = vx;
-      positions[j + 1] = Math.max((s.z ?? 0) + 0.045, ground + 0.04);
+      positions[j + 1] = terrainHeightAt(track, vx, vy) + 0.03;
       positions[j + 2] = vy;
     }
   }
@@ -665,20 +666,8 @@ export function buildStageSigns(track: Track): THREE.Group {
   return group;
 }
 
+/** Same surface the physics uses; kept here for the renderer's callers. */
 export function terrainHeightAt(track: Track, x: number, y: number): number {
-  const t = track.terrain;
-  const fx = (x - t.x0) / t.cell;
-  const fy = (y - t.y0) / t.cell;
-  const c0 = Math.max(0, Math.min(t.cols - 1, Math.floor(fx)));
-  const r0 = Math.max(0, Math.min(t.rows - 1, Math.floor(fy)));
-  const c1 = Math.min(t.cols - 1, c0 + 1);
-  const r1 = Math.min(t.rows - 1, r0 + 1);
-  const tx = Math.max(0, Math.min(1, fx - c0));
-  const ty = Math.max(0, Math.min(1, fy - r0));
-  const h00 = t.heights[r0 * t.cols + c0] ?? 0;
-  const h10 = t.heights[r0 * t.cols + c1] ?? 0;
-  const h01 = t.heights[r1 * t.cols + c0] ?? 0;
-  const h11 = t.heights[r1 * t.cols + c1] ?? 0;
-  return (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty;
+  return surfaceHeightAt(track.terrain, x, y);
 }
 

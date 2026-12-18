@@ -263,20 +263,38 @@ function createGridPatch(x: number, y: number): void {
   // patch is gone by the next lattice point. The terrain grid is 10 m, so a
   // finer step would fall between terrain vertices and do nothing.
   const radius = localStep * 0.72;
+  const terrain = editorTrack?.terrain;
+  const used = new Set<string>();
+  let created = 0;
   for (let j = -half; j <= half; j++) {
     for (let i = -half; i <= half; i++) {
       const dx = i * localStep;
       const dy = j * localStep;
-      const px = x + (dx * cos - dy * sin) / scale;
-      const py = y + (dx * sin + dy * cos) / scale;
+      let wx = (x + (dx * cos - dy * sin) / scale) * scale;
+      let wy = (y + (dx * sin + dy * cos) / scale) * scale;
+      // The terrain mesh is made of 10 m cells: snap every patch node onto an
+      // actual mesh vertex. Otherwise dragging a node changes a point between
+      // vertices and the visible relief barely follows the input.
+      if (terrain) {
+        const c = Math.round((wx - terrain.x0) / terrain.cell);
+        const r = Math.round((wy - terrain.y0) / terrain.cell);
+        wx = terrain.x0 + c * terrain.cell;
+        wy = terrain.y0 + r * terrain.cell;
+      }
+      const key = `${Math.round(wx)},${Math.round(wy)}`;
+      if (used.has(key)) continue;
+      used.add(key);
+      const px = wx / scale;
+      const py = wy / scale;
       // The patch starts on the surface the author sees: the terrain mesh
       // when it is current (it includes the road corridor), otherwise the DEM
       // interpolated at the node (not the nearest DEM node — that would make
       // the patch a flat step at one grid node's height).
       const h = editorTrack && !model3dDirty
-        ? terrainHeightAt(editorTrack.terrain, px * scale, py * scale)
+        ? terrainHeightAt(editorTrack.terrain, wx, wy)
         : editorDemSampleAt(dem, px, py) ?? state.points[0]?.z ?? 0;
       dem.extra.push([px, py, h, radius]);
+      created++;
     }
   }
   bumpDemVersion(dem);
@@ -287,7 +305,7 @@ function createGridPatch(x: number, y: number): void {
   model3dDirty = true;
   renderer3d?.setEditorGrid(editorGridSegments());
   refreshPreview();
-  toast(`Локальная сетка: ${(half * 2 + 1) ** 2} узлов, шаг ${localStep.toFixed(1)} м`);
+  toast(`Локальная сетка: ${created} узлов, шаг ${localStep.toFixed(1)} м`);
 }
 
 /** Wire grid built from the exact DEM nodes the user can drag. */
@@ -545,9 +563,41 @@ async function pullDemHeights(): Promise<void> {
     const y0 = y0m / scale;
     const cols = Math.max(2, Math.ceil((x1m - x0m) / cellM) + 1);
     const rows = Math.max(2, Math.ceil((y1m - y0m) / cellM) + 1);
+    // Two-level sampling: dense cells only near the stage, plus a sparse
+    // background lattice so the DEM still covers the whole terrain rectangle.
+    // demHeightAt() fills the gaps from the nearest sampled cell, so there is
+    // no cliff at the edge of the sampled corridor.
+    const corridorM = 120;
+    const bgStep = 4; // 4 * 30 m = 120 m background lattice
+    const buckets = new Map<string, Array<[number, number]>>();
+    for (let i = 0; i < raw.samples.length; i += 8) {
+      const sm = raw.samples[i];
+      const key = `${Math.floor(sm.x / corridorM)},${Math.floor(sm.y / corridorM)}`;
+      const list = buckets.get(key) ?? [];
+      list.push([sm.x, sm.y]);
+      buckets.set(key, list);
+    }
     const gridPts: Array<{lat:number;lon:number}> = [];
     const gridCells: Array<[number, number]> = [];
     for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) {
+      const wx = x0m + c * cellM;
+      const wy = y0m + r * cellM;
+      const bc = Math.floor(wx / corridorM);
+      const br = Math.floor(wy / corridorM);
+      let nearRoad = false;
+      for (let dy = -1; dy <= 1 && !nearRoad; dy++) {
+        for (let dx = -1; dx <= 1 && !nearRoad; dx++) {
+          const list = buckets.get(`${bc + dx},${br + dy}`);
+          if (!list) continue;
+          for (const [rx, ry] of list) {
+            if ((wx - rx) ** 2 + (wy - ry) ** 2 <= corridorM * corridorM) {
+              nearRoad = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!nearRoad && (c % bgStep !== 0 || r % bgStep !== 0)) continue;
       gridCells.push([c, r]);
       gridPts.push(imagePointToLatLon(state.geo!, x0 + c * cellPx, y0 + r * cellPx));
     }

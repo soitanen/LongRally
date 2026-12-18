@@ -1211,25 +1211,31 @@ export function scaleTerrainDem(dem: DemGrid, scale: number): DemGrid {
   };
 }
 
+/**
+ * Height of the actual rendered terrain surface: the same two triangles that
+ * `buildTerrainMesh` uses (a,d,b and b,d,e). Bilinear interpolation looked
+ * plausible but did not match the mesh, which made the road hang above the
+ * ground or disappear under it and left the car visually half-submerged.
+ * Physics, road placement and the editor all go through this one function.
+ */
 export function terrainHeightAt(terrain: Terrain, x: number, y: number): number {
   const { x0, y0, cell, cols, rows, heights } = terrain;
   const fx = (x - x0) / cell;
   const fy = (y - y0) / cell;
-  const c0 = Math.floor(fx);
-  const r0 = Math.floor(fy);
-  const tx = clamp(fx - c0, 0, 1);
-  const ty = clamp(fy - r0, 0, 1);
+  const c0 = clamp(Math.floor(fx), 0, cols - 1);
+  const r0 = clamp(Math.floor(fy), 0, rows - 1);
   const c1 = clamp(c0 + 1, 0, cols - 1);
   const r1 = clamp(r0 + 1, 0, rows - 1);
-  const cc0 = clamp(c0, 0, cols - 1);
-  const rr0 = clamp(r0, 0, rows - 1);
-  const i00 = heights[rr0*cols+cc0];
-  const i10 = heights[rr0*cols+c1];
-  const i01 = heights[r1*cols+cc0];
-  const i11 = heights[r1*cols+c1];
-  const a = i00 + (i10-i00)*tx;
-  const b = i01 + (i11-i01)*tx;
-  return a + (b-a)*ty;
+  const h00 = heights[r0 * cols + c0] ?? 0;
+  if (c1 === c0 || r1 === r0) return h00;
+  const h10 = heights[r0 * cols + c1] ?? 0;
+  const h01 = heights[r1 * cols + c0] ?? 0;
+  const h11 = heights[r1 * cols + c1] ?? 0;
+  const tx = clamp(fx - c0, 0, 1);
+  const ty = clamp(fy - r0, 0, 1);
+  // Triangle (a,d,b): tx + ty <= 1. Triangle (b,d,e): the other half.
+  if (tx + ty <= 1) return h00 * (1 - tx - ty) + h10 * tx + h01 * ty;
+  return h11 * (tx + ty - 1) + h10 * (1 - ty) + h01 * (1 - tx);
 }
 function pointInPolygon(x: number, y: number, points: Array<{ x: number; y: number }>): boolean {
   let inside = false;
