@@ -62,14 +62,124 @@ export function buildTerrainMesh(track: Track): THREE.Mesh {
   return mesh;
 }
 
-export function buildRoadMesh(track: Track): THREE.Mesh {
-  const samples = track.samples;
-  const n = samples.length;
-  const positions = new Float32Array(n * 2 * 3);
-  const colors = new Float32Array(n * 2 * 3);
-  const color = new THREE.Color();
+const _tnA = new THREE.Vector3();
+const _tnB = new THREE.Vector3();
+const _tnC = new THREE.Vector3();
+const _tnCB = new THREE.Vector3();
+const _tnAB = new THREE.Vector3();
 
-  for (let i = 0; i < n; i++) {
+/**
+ * Editor: after `track.terrain.heights` was patched in place (a relief node
+ * was dragged) update only the affected part of the terrain mesh: positions
+ * of the cells in the rectangle plus normals of the vertices around them.
+ * Normals use the same formula and accumulation order as three's
+ * computeVertexNormals, so the patched mesh is identical to a fresh build.
+ */
+export function updateTerrainRegionMesh(
+  mesh: THREE.Mesh,
+  track: Track,
+  cMin: number,
+  cMax: number,
+  rMin: number,
+  rMax: number,
+): void {
+  const t = track.terrain;
+  const cols = t.cols;
+  const rows = t.rows;
+  const geo = mesh.geometry as THREE.BufferGeometry;
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const pa = pos.array as Float32Array;
+  const na = nrm.array as Float32Array;
+  const c0 = Math.max(0, Math.min(cols - 1, cMin));
+  const c1 = Math.max(0, Math.min(cols - 1, cMax));
+  const r0 = Math.max(0, Math.min(rows - 1, rMin));
+  const r1 = Math.max(0, Math.min(rows - 1, rMax));
+  if (c0 > c1 || r0 > r1) return;
+
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const i = (r * cols + c) * 3;
+      pa[i] = t.x0 + c * t.cell;
+      pa[i + 1] = t.heights[r * cols + c] ?? 0;
+      pa[i + 2] = t.y0 + r * t.cell;
+    }
+  }
+
+  // A vertex normal depends on the faces around it, so one extra ring of
+  // vertices has to be refreshed as well. The accumulation mirrors three's
+  // computeVertexNormals step by step (same face order, the running sum is
+  // rounded to float32 by the normal attribute after every face), so the
+  // result is bit-identical to a fresh build.
+  const nc0 = Math.max(0, c0 - 1);
+  const nc1 = Math.min(cols - 1, c1 + 1);
+  const nr0 = Math.max(0, r0 - 1);
+  const nr1 = Math.min(rows - 1, r1 + 1);
+  for (let r = nr0; r <= nr1; r++) {
+    for (let c = nc0; c <= nc1; c++) {
+      const vi = r * cols + c;
+      na[vi * 3] = 0;
+      na[vi * 3 + 1] = 0;
+      na[vi * 3 + 2] = 0;
+      for (let qr = Math.max(0, r - 1); qr <= Math.min(rows - 2, r); qr++) {
+        for (let qc = Math.max(0, c - 1); qc <= Math.min(cols - 2, c); qc++) {
+          const a = qr * cols + qc;
+          const b = a + 1;
+          const d = a + cols;
+          const e = d + 1;
+          for (let half = 0; half < 2; half++) {
+            // Same two triangles and the same winding as buildTerrainMesh:
+            // indices.push(a, d, b, b, d, e).
+            const i0 = half === 0 ? a : b;
+            const i1 = d;
+            const i2 = half === 0 ? b : e;
+            if (i0 !== vi && i1 !== vi && i2 !== vi) continue;
+            _tnA.fromArray(pa, i0 * 3);
+            _tnB.fromArray(pa, i1 * 3);
+            _tnC.fromArray(pa, i2 * 3);
+            _tnCB.subVectors(_tnC, _tnB);
+            _tnAB.subVectors(_tnA, _tnB);
+            _tnCB.cross(_tnAB);
+            na[vi * 3] += _tnCB.x;
+            na[vi * 3 + 1] += _tnCB.y;
+            na[vi * 3 + 2] += _tnCB.z;
+          }
+        }
+      }
+      const nx = na[vi * 3];
+      const ny = na[vi * 3 + 1];
+      const nz = na[vi * 3 + 2];
+      const s = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+      na[vi * 3] *= s;
+      na[vi * 3 + 1] *= s;
+      na[vi * 3 + 2] *= s;
+    }
+  }
+  pos.needsUpdate = true;
+  nrm.needsUpdate = true;
+  // Only the patched vertices may have moved out of the bounding sphere; grow
+  // it instead of recomputing over the whole grid (raycast/frustum culling).
+  const sphere = geo.boundingSphere;
+  if (sphere) {
+    let radius = sphere.radius;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = (r * cols + c) * 3;
+        const dx = pa[i] - sphere.center.x;
+        const dy = pa[i + 1] - sphere.center.y;
+        const dz = pa[i + 2] - sphere.center.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > radius) radius = d;
+      }
+    }
+    sphere.radius = radius;
+  }
+}
+
+/** Road vertex positions: two edge points per sample, always just above the terrain. */
+function writeRoadPositions(track: Track, positions: Float32Array, from = 0, to = track.samples.length - 1): void {
+  const samples = track.samples;
+  for (let i = from; i <= to; i++) {
     const s = samples[i];
     for (let side = 0; side < 2; side++) {
       const sign = side === 0 ? 1 : -1;
@@ -82,6 +192,21 @@ export function buildRoadMesh(track: Track): THREE.Mesh {
       positions[j] = vx;
       positions[j + 1] = Math.max((s.z ?? 0) + 0.045, ground + 0.04);
       positions[j + 2] = vy;
+    }
+  }
+}
+
+export function buildRoadMesh(track: Track): THREE.Mesh {
+  const samples = track.samples;
+  const n = samples.length;
+  const positions = new Float32Array(n * 2 * 3);
+  const colors = new Float32Array(n * 2 * 3);
+  const color = new THREE.Color();
+
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    for (let side = 0; side < 2; side++) {
+      const j = (i * 2 + side) * 3;
       if (s.surface === 'tarmac') color.setRGB(0.18, 0.18, 0.19);
       else color.setRGB(0.42 + (i % 3) * 0.02, 0.36, 0.24);
       colors[j] = color.r;
@@ -89,6 +214,7 @@ export function buildRoadMesh(track: Track): THREE.Mesh {
       colors[j + 2] = color.b;
     }
   }
+  writeRoadPositions(track, positions);
 
   const indices: number[] = [];
   for (let i = 0; i < n - 1; i++) {
@@ -107,6 +233,96 @@ export function buildRoadMesh(track: Track): THREE.Mesh {
 
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   return new THREE.Mesh(geo, mat);
+}
+
+/** Editor: refresh the road where the terrain below it changed in place. */
+export function updateRoadMesh(
+  mesh: THREE.Mesh,
+  track: Track,
+  cMin: number,
+  cMax: number,
+  rMin: number,
+  rMax: number,
+): void {
+  const t = track.terrain;
+  const samples = track.samples;
+  const n = samples.length;
+  if (n < 2) return;
+  const geo = mesh.geometry as THREE.BufferGeometry;
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const pa = pos.array as Float32Array;
+  const na = nrm.array as Float32Array;
+  // Same pad as the editor uses when it re-lays the road on the new heights.
+  const pad = 24;
+  const wx0 = t.x0 + cMin * t.cell - pad;
+  const wx1 = t.x0 + cMax * t.cell + pad;
+  const wy0 = t.y0 + rMin * t.cell - pad;
+  const wy1 = t.y0 + rMax * t.cell + pad;
+  let s0 = n;
+  let s1 = -1;
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    if (s.x >= wx0 && s.x <= wx1 && s.y >= wy0 && s.y <= wy1) {
+      if (i < s0) s0 = i;
+      if (i > s1) s1 = i;
+    }
+  }
+  if (s1 < s0) return;
+  writeRoadPositions(track, pa, s0, s1);
+  // Normals of the vertices around the changed samples, mirroring three's
+  // computeVertexNormals (same triangle order, float32 rounding per face).
+  const v0 = Math.max(0, (s0 - 1) * 2);
+  const v1 = Math.min(n * 2 - 1, (s1 + 1) * 2 + 1);
+  for (let v = v0; v <= v1; v++) {
+    na[v * 3] = 0;
+    na[v * 3 + 1] = 0;
+    na[v * 3 + 2] = 0;
+    const si = v >> 1;
+    for (let j = Math.max(0, si - 1); j <= Math.min(n - 2, si); j++) {
+      const a = j * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      for (let half = 0; half < 2; half++) {
+        // Same two triangles and winding as buildRoadMesh: (a, c, b), (b, c, d).
+        const i0 = half === 0 ? a : b;
+        const i1 = c;
+        const i2 = half === 0 ? b : d;
+        if (i0 !== v && i1 !== v && i2 !== v) continue;
+        _tnA.fromArray(pa, i0 * 3);
+        _tnB.fromArray(pa, i1 * 3);
+        _tnC.fromArray(pa, i2 * 3);
+        _tnCB.subVectors(_tnC, _tnB);
+        _tnAB.subVectors(_tnA, _tnB);
+        _tnCB.cross(_tnAB);
+        na[v * 3] += _tnCB.x;
+        na[v * 3 + 1] += _tnCB.y;
+        na[v * 3 + 2] += _tnCB.z;
+      }
+    }
+    const nx = na[v * 3];
+    const ny = na[v * 3 + 1];
+    const nz = na[v * 3 + 2];
+    const scale = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+    na[v * 3] *= scale;
+    na[v * 3 + 1] *= scale;
+    na[v * 3 + 2] *= scale;
+  }
+  pos.needsUpdate = true;
+  nrm.needsUpdate = true;
+  const sphere = geo.boundingSphere;
+  if (sphere) {
+    let radius = sphere.radius;
+    for (let v = v0; v <= v1; v++) {
+      const dx = pa[v * 3] - sphere.center.x;
+      const dy = pa[v * 3 + 1] - sphere.center.y;
+      const dz = pa[v * 3 + 2] - sphere.center.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > radius) radius = d;
+    }
+    sphere.radius = radius;
+  }
 }
 
 /** Line grid following the terrain heights, for the editor's raw-relief view. */

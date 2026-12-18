@@ -5,6 +5,9 @@ import {
   buildCustomRaw,
   extractNotes,
   generateCustomTrack,
+  layRoadOnTerrain,
+  refreshTerrainRegion,
+  scaleTerrainDem,
   terrainHeightAt,
   type CustomTrackPoint,
   type RawTrack,
@@ -141,6 +144,11 @@ let gridPatchMode = false;
 let editorTrack: Track | null = null;
 let editorBaseProps: Track['props'] = [];
 let propsDirty = false;
+/** Signature of everything the forest is generated from (geometry, seed, areas). */
+let forestSignature = '';
+let forestVersion = 0;
+/** forestVersion the current editorTrack.trees were generated for. */
+let treesVersion = -1;
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
 let preview: RawTrack | null = null;
@@ -210,6 +218,7 @@ function updateFly(dt: number): void {
 function rebuildEditorModel(): void {
   if (!renderer3d || state.points.length < 2) return;
   try {
+    const reuseTrees = editorTrack && treesVersion === forestVersion ? editorTrack.trees : undefined;
     const track = generateCustomTrack(
       {
         points: state.points,
@@ -219,10 +228,12 @@ function rebuildEditorModel(): void {
         terrainDem: state.terrainDem as any,
         props: state.props,
         areas: state.areas,
+        trees: reuseTrees,
       },
       { name: state.name, seed: state.seed || 1, customId: 'editor-preview' },
     );
     editorTrack = track;
+    treesVersion = forestVersion;
     editorBaseProps = track.props.slice(0, Math.max(0, track.props.length - state.props.length));
     renderer3d.setTrack(track);
     renderer3d.setEditorGrid(editorGridSegments());
@@ -436,12 +447,31 @@ function fitView(): void {
 
 /* ---------- preview / stats ---------- */
 
+/** Geometry, seed and areas as one string: the input a forest is built from. */
+function forestSignatureOf(): string {
+  let sig = `${state.seed}|${state.scale}|${state.halfWidth}|`;
+  for (const p of state.points) sig += `${p.x},${p.y},${p.width ?? ''};`;
+  sig += '|';
+  for (const a of state.areas) {
+    sig += `${a.kind}:${a.points.map((p) => `${p.x},${p.y}`).join(';')}|`;
+  }
+  return sig;
+}
+
 function refreshPreview(): void {
   preview = buildCustomRaw({
     points: state.points,
     scale: state.scale,
     halfWidth: state.halfWidth,
   });
+  // Generating the forest is the most expensive part of a rebuild, and it only
+  // depends on this signature. When it did not change, rebuildEditorModel
+  // passes the previous trees back instead of generating them again.
+  const sig = forestSignatureOf();
+  if (sig !== forestSignature) {
+    forestSignature = sig;
+    forestVersion++;
+  }
   updateStats();
   updateHint();
   updateEmptyState();
@@ -794,8 +824,83 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
     setEditorDemHeight(state.terrainDem, drag.c, drag.r, h - dy * metresPerScreenPx);
   }
   state.dirty = true;
-  model3dDirty = true;
   renderer3d?.setEditorGrid(editorGridSegments());
+  // In the 3D view patch only the cells around the node while dragging; the
+  // full rebuild runs once when the pointer is released.
+  if (viewMode === '3d' && editorTrack && editorTrack.terrain.edit) refreshTerrainAround(drag);
+  else model3dDirty = true;
+}
+
+/** World-space view of state.terrainDem reused between drag frames. */
+let scaledEditorDem: { src: TerrainDemGrid; scale: number; dem: ReturnType<typeof scaleTerrainDem> } | null = null;
+
+/**
+ * Editor, 3D view: after a relief node moved, recompute only the terrain cells
+ * it touches (refreshTerrainRegion mirrors buildTerrain exactly), lay the road
+ * on the new heights and patch the terrain/road meshes in place.
+ */
+function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): void {
+  const track = editorTrack;
+  const dem = state.terrainDem;
+  if (!track || !dem || !track.terrain.edit) {
+    model3dDirty = true;
+    return;
+  }
+  const scale = Math.max(0.001, state.scale);
+  const terrain = track.terrain;
+  let x0: number;
+  let x1: number;
+  let y0: number;
+  let y1: number;
+  if (drag.extra !== undefined && dem.extra?.[drag.extra]) {
+    // Refined nodes blend within 2.5 terrain cells of their centre.
+    const node = dem.extra[drag.extra];
+    const reach = terrain.cell * 4;
+    x0 = node[0] * scale - reach;
+    x1 = node[0] * scale + reach;
+    y0 = node[1] * scale - reach;
+    y1 = node[1] * scale + reach;
+  } else {
+    // A DEM node feeds the bilinear interpolation of its four surrounding quads.
+    const wx = (dem.x0 + drag.c * dem.cell) * scale;
+    const wy = (dem.y0 + drag.r * dem.cell) * scale;
+    const reach = dem.cell * scale + terrain.cell * 2;
+    x0 = wx - reach;
+    x1 = wx + reach;
+    y0 = wy - reach;
+    y1 = wy + reach;
+  }
+  const cMin = Math.floor((x0 - terrain.x0) / terrain.cell);
+  const cMax = Math.ceil((x1 - terrain.x0) / terrain.cell);
+  const rMin = Math.floor((y0 - terrain.y0) / terrain.cell);
+  const rMax = Math.ceil((y1 - terrain.y0) / terrain.cell);
+  // Reuse one scaled DEM object: its cell/height arrays are the editor's own
+  // (edits are in place), only the version and the scaled extra nodes have to
+  // be brought up to date so the DEM index is not rebuilt from scratch.
+  let cached = scaledEditorDem;
+  if (!cached || cached.src !== dem || cached.scale !== scale) {
+    cached = { src: dem, scale, dem: scaleTerrainDem(dem, scale) };
+    scaledEditorDem = cached;
+  }
+  cached.dem.version = dem.version ?? 0;
+  cached.dem.cells = dem.cells;
+  cached.dem.heights = dem.heights;
+  cached.dem.extra = (dem.extra ?? []).map(
+    ([x, y, h, r]) => [x * scale, y * scale, h, (r ?? 0) * scale] as [number, number, number, number],
+  );
+  refreshTerrainRegion(terrain, cached.dem, cMin, cMax, rMin, rMax);
+  // Only samples near the patched cells change height (24 m pad matches
+  // updateRoadMesh in meshes.ts).
+  const pad = 24;
+  const near = track.samples.filter(
+    (s) =>
+      s.x >= terrain.x0 + cMin * terrain.cell - pad &&
+      s.x <= terrain.x0 + cMax * terrain.cell + pad &&
+      s.y >= terrain.y0 + rMin * terrain.cell - pad &&
+      s.y <= terrain.y0 + rMax * terrain.cell + pad,
+  );
+  layRoadOnTerrain(near, terrain);
+  renderer3d?.updateTerrainRegion(cMin, cMax, rMin, rMax);
 }
 
 function nearestExtraNode(x: number, y: number, radiusPx: number): number | null {
@@ -1817,9 +1922,19 @@ function bindUi(): void {
     freeCam.pitch = clamp(freeCam.pitch - (event.clientY - lookDrag.my) * 0.005, -1.4, 1.4);
     lookDrag = { mx: event.clientX, my: event.clientY };
   });
-  canvas3d.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
-  canvas3d.addEventListener('pointercancel', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
-  window.addEventListener('pointerup', () => { lookDrag = null; propDrag = false; terrainDrag = null; });
+  const endPointer3d = (): void => {
+    if (terrainDrag && viewMode === '3d') {
+      // The drag patched terrain and road in place; one full rebuild on release
+      // lets trees, props and signs settle onto the new heights.
+      model3dDirty = true;
+    }
+    lookDrag = null;
+    propDrag = false;
+    terrainDrag = null;
+  };
+  canvas3d.addEventListener('pointerup', endPointer3d);
+  canvas3d.addEventListener('pointercancel', endPointer3d);
+  window.addEventListener('pointerup', endPointer3d);
   canvas3d.addEventListener('wheel', (event) => {
     event.preventDefault();
     const step = (event.shiftKey ? 24 : 8) * (event.deltaY > 0 ? -1 : 1);

@@ -5,7 +5,7 @@ import type { CarModel } from '../carModel';
 import type { CarState } from '../physics';
 import { debugVehicle } from '../physics';
 import { clamp } from '../math';
-import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt } from './meshes';
+import { buildTerrainMesh, buildRoadMesh, buildTrees, buildProps, buildStageSigns, buildTerrainWire, terrainHeightAt, updateTerrainRegionMesh, updateRoadMesh } from './meshes';
 import { buildCarMesh, animateWheels, type CarMesh } from './carMesh';
 import { GravelSystem } from './gravel';
 
@@ -54,6 +54,8 @@ export class Renderer {
   private gridVisible = false;
   private hoverMarker: THREE.Mesh | null = null;
   private propsGroup: THREE.Group | null = null;
+  private terrainMesh: THREE.Mesh | null = null;
+  private roadMesh: THREE.Mesh | null = null;
   private currentTrack: Track | null = null;
   private selectionBox: THREE.LineSegments | null = null;
   private resizeToCanvas: boolean;
@@ -215,8 +217,10 @@ export class Renderer {
     }
     this.currentTrack = track;
     this.world = new THREE.Group();
-    this.world.add(buildTerrainMesh(track));
-    this.world.add(buildRoadMesh(track));
+    this.terrainMesh = buildTerrainMesh(track);
+    this.world.add(this.terrainMesh);
+    this.roadMesh = buildRoadMesh(track);
+    this.world.add(this.roadMesh);
     this.world.add(buildTrees(track));
     this.propsGroup = buildProps(track);
     this.world.add(this.propsGroup);
@@ -227,6 +231,13 @@ export class Renderer {
     this.scene.add(this.world);
     this.gravel.reset();
     this.traffic.clear();
+  }
+
+  /** Editor: patch terrain and road after a relief node moved (cells in the rectangle). */
+  updateTerrainRegion(c0: number, c1: number, r0: number, r1: number): void {
+    if (!this.currentTrack || !this.terrainMesh) return;
+    updateTerrainRegionMesh(this.terrainMesh, this.currentTrack, c0, c1, r0, r1);
+    if (this.roadMesh) updateRoadMesh(this.roadMesh, this.currentTrack, c0, c1, r0, r1);
   }
 
   /** Editor: wireframe marker around the currently selected prop. */

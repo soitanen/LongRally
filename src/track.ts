@@ -59,6 +59,19 @@ export interface Prop {
   scaleZ?: number;
 }
 
+/** Build inputs kept on the terrain so a patch can be rebuilt on its own. */
+export interface TerrainEditBase {
+  seed: number;
+  /** Distance to the road for every cell (metres). */
+  dist: Float32Array;
+  /** Road elevation of the nearest road sample for every cell. */
+  roadZ: Float32Array;
+  /** Half width of the road at the nearest road sample for every cell. */
+  roadW: Float32Array;
+  /** Base height of a cell where the DEM has no sample (as computed by buildTerrain). */
+  fallback: Float64Array;
+}
+
 export interface Terrain {
   /** World-space min corner (metres). */
   x0: number;
@@ -69,6 +82,8 @@ export interface Terrain {
   rows: number;
   /** Row-major heights [row * cols + col], metres. */
   heights: Float32Array;
+  /** Inputs used by refreshTerrainRegion; set by buildTerrain. */
+  edit?: TerrainEditBase;
 }
 
 export interface Track {
@@ -740,13 +755,13 @@ function buildTreeGrid(trees: Tree[], cell: number): Map<string, Tree[]> {
 
 
 
-interface DemGrid {
+export interface DemGrid {
   x0:number; y0:number; cell:number; cols:number; rows:number;
   heights?:number[]; cells?:Array<[number,number,number]>; extra?:Array<[number,number,number,number?]>;
   /** Incremented by the editor when node heights change, to invalidate caches. */
   version?: number;
 }
-const demCellCache = new WeakMap<DemGrid, { version: number; map: Map<number, number> }>();
+const demCellCache = new WeakMap<DemGrid, { version: number; vals: Float64Array }>();
 
 function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   const fx = (x - grid.x0) / grid.cell;
@@ -759,25 +774,31 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
   if (grid.cells) {
     let cached = demCellCache.get(grid);
     if (!cached || cached.version !== (grid.version ?? 0)) {
-      const map = new Map<number, number>();
-      for (const [c, r, h] of grid.cells) map.set(r * grid.cols + c, h);
-      cached = { version: grid.version ?? 0, map };
+      // Dense copy of the sparse cells (NaN = no sample). It is refilled far
+      // faster than a Map is rebuilt when the version changes on every drag
+      // frame, and Float64 keeps the exact height values.
+      const size = grid.cols * grid.rows;
+      const vals = cached && cached.vals.length === size ? cached.vals : new Float64Array(size);
+      vals.fill(NaN);
+      for (const [c, r, h] of grid.cells) vals[r * grid.cols + c] = h;
+      cached = { version: grid.version ?? 0, vals };
       demCellCache.set(grid, cached);
     }
-    const map = cached.map;
-    const i00 = map.get(rr0 * grid.cols + cc0);
-    const i10 = map.get(rr0 * grid.cols + c1);
-    const i01 = map.get(r1 * grid.cols + cc0);
-    const i11 = map.get(r1 * grid.cols + c1);
-    if (i00 !== undefined && i10 !== undefined && i01 !== undefined && i11 !== undefined) {
+    const vals = cached.vals;
+    const i00 = vals[rr0 * grid.cols + cc0];
+    const i10 = vals[rr0 * grid.cols + c1];
+    const i01 = vals[r1 * grid.cols + cc0];
+    const i11 = vals[r1 * grid.cols + c1];
+    if (i00 === i00 && i10 === i10 && i01 === i01 && i11 === i11) {
       const aa = i00 + (i10 - i00) * tx;
       const bb = i01 + (i11 - i01) * tx;
       return aa + (bb - aa) * ty;
     }
     // Nearest sampled cell in the corridor; null when outside it.
-    for (const d of [map.get(rr0 * grid.cols + cc0), map.get(rr0 * grid.cols + c1), map.get(r1 * grid.cols + cc0), map.get(r1 * grid.cols + c1)]) {
-      if (d !== undefined) return d;
-    }
+    if (i00 === i00) return i00;
+    if (i10 === i10) return i10;
+    if (i01 === i01) return i01;
+    if (i11 === i11) return i11;
     return null;
   }
 
@@ -858,6 +879,9 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
   const cols = Math.max(2, Math.round((x1 - x0) / cell) + 1);
   const rows = Math.max(2, Math.round((y1 - y0) / cell) + 1);
   const heights = new Float32Array(cols * rows);
+  // Base height of the cells the DEM does not cover; a patch reuses it so it
+  // does not have to evaluate fbm again on every drag frame.
+  const fallback = new Float64Array(cols * rows);
 
   // Distance to road + nearest road Z, filled by splatting samples.
   const dist = new Float32Array(cols * rows);
@@ -880,24 +904,88 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       }
     }
   }
-  // Fill any untouched cells with nearest-ish fallback (scan coarse).
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const idx = r * cols + c;
-      if (dist[idx] < 1e8) continue;
-      let best = Infinity;
-      let bz = 0;
-      let bw = 4;
-      const wx = x0 + c * cell;
-      const wy = y0 + r * cell;
-      for (let i = 0; i < raw.samples.length; i += 8) {
+  // Fill any untouched cells with the nearest of the same coarse road samples
+  // (every 8th). Values must match the brute-force scan exactly, so the fast
+  // path is exact: for each bucket of cells only the samples that can beat the
+  // sample nearest to the bucket centre are compared (all others are provably
+  // farther from every cell of the bucket). The full scan was the largest cost
+  // of a rebuild on a long stage.
+  {
+    const coarse = 8;
+    const count = Math.ceil(raw.samples.length / coarse);
+    if (count > 0) {
+      const sx = new Float64Array(count);
+      const sy = new Float64Array(count);
+      const sz = new Float64Array(count);
+      const sw = new Float64Array(count);
+      for (let k = 0, i = 0; i < raw.samples.length; i += coarse, k++) {
         const sm = raw.samples[i];
-        const d = (wx - sm.x) * (wx - sm.x) + (wy - sm.y) * (wy - sm.y);
-        if (d < best) { best = d; bz = sm.z; bw = sm.halfWidth ?? 4; }
+        sx[k] = sm.x;
+        sy[k] = sm.y;
+        sz[k] = sm.z;
+        sw[k] = sm.halfWidth ?? 4;
       }
-      dist[idx] = Math.sqrt(best);
-      roadZ[idx] = bz;
-      roadW[idx] = bw;
+      const bucket = Math.max(cell * 8, 80);
+      const bw = Math.max(1, Math.ceil((x1 - x0) / bucket));
+      const bh = Math.max(1, Math.ceil((y1 - y0) / bucket));
+      // Farthest a cell can be from its bucket centre (at most a half diagonal).
+      const halfDiag = bucket * Math.SQRT1_2;
+      const candidates: number[] = [];
+      for (let br = 0; br < bh; br++) {
+        const cy = y0 + (br + 0.5) * bucket;
+        const r0 = Math.floor((br * bucket) / cell);
+        // Inclusive: a cell exactly on the bucket edge is handled by the
+        // lower bucket first and skipped (dist already set) by the next one.
+        const r1 = Math.min(rows - 1, Math.floor(((br + 1) * bucket) / cell));
+        if (r1 < r0) continue;
+        for (let bc = 0; bc < bw; bc++) {
+          const cx = x0 + (bc + 0.5) * bucket;
+          // Nearest sample to the bucket centre, then every sample within
+          // (that distance + two half diagonals): enough to cover any sample
+          // that can be nearest to a cell of this bucket.
+          let nearSq = Infinity;
+          for (let k = 0; k < count; k++) {
+            const dx = cx - sx[k];
+            const dy = cy - sy[k];
+            const d = dx * dx + dy * dy;
+            if (d < nearSq) nearSq = d;
+          }
+          const limit = Math.sqrt(nearSq) + 2 * halfDiag;
+          const limitSq = limit * limit;
+          candidates.length = 0;
+          for (let k = 0; k < count; k++) {
+            const dx = cx - sx[k];
+            const dy = cy - sy[k];
+            if (dx * dx + dy * dy <= limitSq) candidates.push(k);
+          }
+          if (!candidates.length) continue;
+          const c0 = Math.floor((bc * bucket) / cell);
+          const c1 = Math.min(cols - 1, Math.floor(((bc + 1) * bucket) / cell));
+          if (c1 < c0) continue;
+          for (let r = r0; r <= r1; r++) {
+            const wy = y0 + r * cell;
+            for (let c = c0; c <= c1; c++) {
+              const idx = r * cols + c;
+              if (dist[idx] < 1e8) continue;
+              const wx = x0 + c * cell;
+              let best = Infinity;
+              let bestK = 0;
+              // Candidates are in ascending sample order, so a strict `<`
+              // resolves ties exactly like the original sequential scan.
+              for (let q = 0; q < candidates.length; q++) {
+                const k = candidates[q];
+                const dx = wx - sx[k];
+                const dy = wy - sy[k];
+                const d = dx * dx + dy * dy;
+                if (d < best) { best = d; bestK = k; }
+              }
+              dist[idx] = Math.sqrt(best);
+              roadZ[idx] = sz[bestK];
+              roadW[idx] = sw[bestK];
+            }
+          }
+        }
+      }
     }
   }
 
@@ -909,13 +997,20 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       const rz = roadZ[idx];
       const d = dist[idx];
       // Base terrain: DEM (real) when available, otherwise procedural hills.
-      let base;
+      let base: number;
       if (dem) {
-        base = demHeightAt(dem, x, y) ?? (rz + (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18);
+        const demBase = demHeightAt(dem, x, y);
+        if (demBase === null) {
+          base = rz + (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18;
+          fallback[idx] = base;
+        } else {
+          base = demBase;
+        }
       } else {
         const hills = (fbm(x / 260, y / 260, seed + 9001, 4) - 0.5) * 18;
         const bumps = (fbm(x / 70, y / 70, seed + 1337, 3) - 0.5) * 4;
         base = rz + hills + bumps;
+        fallback[idx] = base;
       }
       const far = clamp((d - 10) / 140, 0, 1);
       const near = 1 - far;
@@ -937,15 +1032,35 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
   }
 
   // Manually refined nodes are applied last so they keep their exact height.
-  for (const node of dem?.extra ?? []) {
+  applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], 0, cols - 1, 0, rows - 1);
+
+  return { x0, y0, cell, cols, rows, heights, edit: { seed, dist, roadZ, roadW, fallback } };
+}
+
+/** Blend refined DEM nodes into heights, limited to [cMin..cMax] x [rMin..rMax]. */
+function applyRefinedNodes(
+  heights: Float32Array,
+  cols: number,
+  rows: number,
+  x0: number,
+  y0: number,
+  cell: number,
+  nodes: Array<[number, number, number, number?]>,
+  cMin: number,
+  cMax: number,
+  rMin: number,
+  rMax: number,
+): void {
+  for (const node of nodes) {
     const [ex, ey, eh] = node;
     const radius = node[3] ?? cell * 2.5;
     const ec = (ex - x0) / cell;
     const er = (ey - y0) / cell;
-    const c0 = Math.max(0, Math.floor(ec - 2.5));
-    const c1 = Math.min(cols - 1, Math.ceil(ec + 2.5));
-    const r0 = Math.max(0, Math.floor(er - 2.5));
-    const r1 = Math.min(rows - 1, Math.ceil(er + 2.5));
+    if (ec + 2.5 < cMin || ec - 2.5 > cMax || er + 2.5 < rMin || er - 2.5 > rMax) continue;
+    const c0 = Math.max(cMin, Math.floor(ec - 2.5));
+    const c1 = Math.min(cMax, Math.ceil(ec + 2.5));
+    const r0 = Math.max(rMin, Math.floor(er - 2.5));
+    const r1 = Math.min(rMax, Math.ceil(er + 2.5));
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const d = Math.hypot(x0 + c * cell - ex, y0 + r * cell - ey);
@@ -956,8 +1071,72 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
       }
     }
   }
+}
 
-  return { x0, y0, cell, cols, rows, heights };
+/**
+ * Recompute a rectangle of terrain cells after the DEM was edited in place
+ * (a relief node was dragged). It mirrors buildTerrain: base heights are
+ * rebuilt from the inputs kept in terrain.edit and every refined node is
+ * blended on top again, so the patch matches a full rebuild exactly while
+ * touching only the cells around the edit. Used by the editor to update the
+ * 3D view while dragging.
+ */
+export function refreshTerrainRegion(
+  terrain: Terrain,
+  dem: DemGrid | undefined,
+  cMin: number,
+  cMax: number,
+  rMin: number,
+  rMax: number,
+): void {
+  const edit = terrain.edit;
+  if (!edit) return;
+  const { x0, y0, cell, cols, rows, heights } = terrain;
+  const c0 = Math.max(0, Math.min(cols - 1, cMin));
+  const c1 = Math.max(0, Math.min(cols - 1, cMax));
+  const r0 = Math.max(0, Math.min(rows - 1, rMin));
+  const r1 = Math.max(0, Math.min(rows - 1, rMax));
+  if (c0 > c1 || r0 > r1) return;
+  const seed = edit.seed;
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const x = x0 + c * cell;
+      const y = y0 + r * cell;
+      const idx = r * cols + c;
+      const rz = edit.roadZ[idx];
+      const d = edit.dist[idx];
+      // Same base as buildTerrain: DEM sample when present, otherwise the
+      // procedural value it stored in `fallback` (same double, same result).
+      let base: number;
+      if (dem) {
+        const demBase = demHeightAt(dem, x, y);
+        base = demBase === null ? edit.fallback[idx] : demBase;
+      } else {
+        base = edit.fallback[idx];
+      }
+      const far = clamp((d - 10) / 140, 0, 1);
+      const near = 1 - far;
+      // Slight ditch near road edge.
+      const shoulder = near * clamp((d - 3) / 10, 0, 1) * (-0.45);
+      let z = rz * (1 - far * 0.85) + base * (far * 0.85) + shoulder;
+      const flattenRadius = edit.roadW[idx] + Math.max(6, cell * 1.2);
+      if (d < flattenRadius) z = base - 0.25;
+      heights[idx] = z;
+    }
+  }
+  applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], c0, c1, r0, r1);
+}
+
+/** World-space copy of the editor DEM: pixels to metres, refined nodes scaled. */
+export function scaleTerrainDem(dem: DemGrid, scale: number): DemGrid {
+  return {
+    ...dem,
+    x0: dem.x0 * scale,
+    y0: dem.y0 * scale,
+    cell: dem.cell * scale,
+    extra: (dem.extra ?? []).map(([x, y, h, r]) =>
+      [x * scale, y * scale, h, (r ?? 0) * scale] as [number, number, number, number]),
+  };
 }
 
 export function terrainHeightAt(terrain: Terrain, x: number, y: number): number {
@@ -1081,7 +1260,7 @@ function generateProps(raw: RawTrack, seed: number): Prop[] {
 }
 
 /** Put the road surface on top of the final terrain (also for generated tracks). */
-function layRoadOnTerrain(samples: TrackSample[], terrain: Terrain): void {
+export function layRoadOnTerrain(samples: TrackSample[], terrain: Terrain): void {
   for (const sample of samples) {
     sample.z = terrainHeightAt(terrain, sample.x, sample.y) + 0.06;
   }
@@ -1190,6 +1369,8 @@ export function generateCustomTrack(
     terrainDem?: DemGrid;
     props?: Array<{x:number;y:number;kind:Prop['kind'];size:number;heading?:number;scaleX?:number;scaleY?:number;scaleZ?:number}>;
     areas?: TrackArea[];
+    /** Reuse a forest from an earlier build of the same geometry (editor). */
+    trees?: Tree[];
   },
   options: CustomTrackOptions,
 ): Track {
@@ -1201,20 +1382,13 @@ export function generateCustomTrack(
     kind: a.kind,
     points: a.points.map((p) => ({ x: p.x * input.scale, y: p.y * input.scale })),
   }));
-  const trees = generateTrees(raw, seed, areas);
+  const trees = input.trees ?? generateTrees(raw, seed, areas);
   const treeCell = 64;
   const length = raw.length;
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
   const paint = (input.terrainPaint ?? []).map(p => ({ x: p.x * input.scale, y: p.y * input.scale, z: p.z, r: p.r * input.scale }));
-  const dem = input.terrainDem ? {
-    ...input.terrainDem,
-    x0: input.terrainDem.x0 * input.scale,
-    y0: input.terrainDem.y0 * input.scale,
-    cell: input.terrainDem.cell * input.scale,
-    extra: (input.terrainDem.extra ?? []).map(([x, y, h, r]) =>
-      [x * input.scale, y * input.scale, h, (r ?? 0) * input.scale] as [number, number, number, number]),
-  } : undefined;
+  const dem = input.terrainDem ? scaleTerrainDem(input.terrainDem, input.scale) : undefined;
   const terrain = buildTerrain(raw, seed, paint, dem as any);
   layRoadOnTerrain(raw.samples, terrain);
 
