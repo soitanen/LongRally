@@ -171,8 +171,9 @@ function loadOffsets(list: Array<[number, number, number]> | undefined): void {
   }
 }
 
-function setVertexOffset(c: number, r: number, dz: number): void {
-  const key = vertexKey(c, r);
+/** Offsets are keyed by world 10 m cell, so they survive a grid origin shift. */
+function setWorldVertexOffset(wx: number, wy: number, dz: number): void {
+  const key = vertexKey(Math.round(wx / TERRAIN_CELL), Math.round(wy / TERRAIN_CELL));
   if (Math.abs(dz) < 1e-3) delete state.terrainOffsets[key];
   else state.terrainOffsets[key] = dz;
 }
@@ -884,8 +885,10 @@ function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   const idx = drag.r * terrain.cols + drag.c;
   const delta = dy * metresPerScreenPx;
   terrain.heights[idx] = (terrain.heights[idx] ?? 0) + delta;
-  const key = vertexKey(drag.c, drag.r);
-  setVertexOffset(drag.c, drag.r, (state.terrainOffsets[key] ?? 0) + delta);
+  const wx = terrain.x0 + drag.c * terrain.cell;
+  const wy = terrain.y0 + drag.r * terrain.cell;
+  const key = vertexKey(Math.round(wx / TERRAIN_CELL), Math.round(wy / TERRAIN_CELL));
+  setWorldVertexOffset(wx, wy, (state.terrainOffsets[key] ?? 0) + delta);
   state.dirty = true;
   renderer3d?.updateTerrainRegion(
     Math.max(0, drag.c - 1), Math.min(terrain.cols - 1, drag.c + 1),
