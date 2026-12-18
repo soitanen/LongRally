@@ -13,7 +13,7 @@ function hash(x: number, y: number): number {
 
 /* ---------- Procedural tiling ground textures ---------- */
 
-const TEX_SIZE = 256;
+const TEX_SIZE = 512;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -94,7 +94,7 @@ function paintTexture(
 }
 
 /** Low-frequency RGB noise used to vary tint and break texture repetition. */
-function makeMacroTexture(): THREE.CanvasTexture {
+function makeMacroTexture(anisotropy: number): THREE.CanvasTexture {
   const S = 128;
   const r = tileNoise(S, 3, 811);
   const g = tileNoise(S, 7, 823);
@@ -115,6 +115,7 @@ function makeMacroTexture(): THREE.CanvasTexture {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.colorSpace = THREE.NoColorSpace;
+  texture.anisotropy = anisotropy;
   texture.generateMipmaps = true;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
@@ -200,7 +201,7 @@ export function buildGroundTextures(anisotropy: number): GroundTextures {
     return [base + speck, base + speck, base + 4 + speck];
   });
 
-  return { grass, dirt, forest, gravel, tarmac, macro: makeMacroTexture() };
+  return { grass, dirt, forest, gravel, tarmac, macro: makeMacroTexture(anisotropy) };
 }
 
 export function disposeGroundTextures(tex: GroundTextures | null): void {
@@ -263,11 +264,11 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec2 aSplat;\nvarying vec3 vGW;\nvarying vec2 vGSplat;',
+        '#include <common>\nattribute vec2 aSplat;\nvarying vec3 vGW;\nvarying vec2 vGSplat;\nvarying float vGDist;',
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;\nvGSplat = aSplat;',
+        '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;\nvGSplat = aSplat;\nvGDist = length((modelViewMatrix * vec4(position, 1.0)).xyz);',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -280,6 +281,7 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
           'uniform sampler2D tMacro;',
           'varying vec3 vGW;',
           'varying vec2 vGSplat;',
+          'varying float vGDist;',
           'mat2 lrRot(float a) { float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
         ].join('\n'),
       )
@@ -287,12 +289,14 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
         '#include <map_fragment>',
         [
           'vec2 wuv = vGW.xz;',
+          // Positive mip bias at distance kills shimmering in motion.
+          'float lod = clamp(vGDist / 130.0, 0.0, 2.0);',
           'vec3 m1 = texture2D(tMacro, wuv / 230.0).rgb;',
           'vec3 m2 = texture2D(tMacro, wuv / 43.0 + vec2(0.37, 0.21)).rgb;',
           // Grass: three rotated/scaled samples so the 3 m tile never reads as a grid.
-          'vec3 g1 = texture2D(tGrass, lrRot(0.0) * wuv / 2.6).rgb;',
-          'vec3 g2 = texture2D(tGrass, lrRot(0.73) * wuv / 5.7).rgb;',
-          'vec3 g3 = texture2D(tGrass, lrRot(2.14) * wuv / 15.0).rgb;',
+          'vec3 g1 = texture2D(tGrass, lrRot(0.0) * wuv / 2.6, lod).rgb;',
+          'vec3 g2 = texture2D(tGrass, lrRot(0.73) * wuv / 5.7, lod).rgb;',
+          'vec3 g3 = texture2D(tGrass, lrRot(2.14) * wuv / 15.0, lod + 0.5).rgb;',
           'vec3 grass = mix(g1, g2, 0.38 + 0.28 * m1.b);',
           'grass *= 0.78 + 0.42 * g3.g;',
           // Large patches: lush dark green vs sun-dried olive.
@@ -300,9 +304,9 @@ export function createTerrainMaterial(tex: GroundTextures): THREE.MeshStandardMa
           'vec3 dry = vec3(1.22, 1.05, 0.68);',
           'float dryness = smoothstep(0.40, 0.74, m1.g + 0.28 * (m2.r - 0.5));',
           'grass *= mix(lush, dry, 0.85 * dryness);',
-          'vec3 dirt = mix(texture2D(tDirt, lrRot(0.40) * wuv / 2.1).rgb, texture2D(tDirt, lrRot(1.70) * wuv / 4.9).rgb, 0.42);',
+          'vec3 dirt = mix(texture2D(tDirt, lrRot(0.40) * wuv / 2.1, lod).rgb, texture2D(tDirt, lrRot(1.70) * wuv / 4.9, lod).rgb, 0.42);',
           'dirt *= 0.84 + 0.32 * m2.g;',
-          'vec3 forest = mix(texture2D(tForest, lrRot(0.20) * wuv / 2.5).rgb, texture2D(tForest, lrRot(1.90) * wuv / 6.1).rgb, 0.42);',
+          'vec3 forest = mix(texture2D(tForest, lrRot(0.20) * wuv / 2.5, lod).rgb, texture2D(tForest, lrRot(1.90) * wuv / 6.1, lod).rgb, 0.42);',
           'forest *= 0.80 + 0.38 * m1.r;',
           // Natural uneven grass/dirt patches even far from the road.
           'float meadow = smoothstep(0.62, 0.78, m2.r) * 0.45;',
@@ -776,21 +780,25 @@ function applyRoadTiling(
     shader.uniforms.tMacro = { value: macro };
     shader.uniforms.uRoadTile = { value: tile };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGW;\nvarying float vGDist;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvGW = (modelMatrix * vec4(position, 1.0)).xyz;\nvGDist = length((modelViewMatrix * vec4(position, 1.0)).xyz);',
+      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D tRoad;\nuniform sampler2D tMacro;\nuniform float uRoadTile;\nvarying vec3 vGW;\nmat2 lrRot(float a) { float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
+        '#include <common>\nuniform sampler2D tRoad;\nuniform sampler2D tMacro;\nuniform float uRoadTile;\nvarying vec3 vGW;\nvarying float vGDist;\nmat2 lrRot(float a) { float c = cos(a); float s = sin(a); return mat2(c, -s, s, c); }',
       )
       .replace(
         '#include <map_fragment>',
         [
           'vec2 wuv = vGW.xz;',
+          'float lod = clamp(vGDist / 120.0, 0.0, 2.0);',
           'vec3 m1 = texture2D(tMacro, wuv / 170.0).rgb;',
           'vec3 m2 = texture2D(tMacro, wuv / 37.0 + vec2(0.4, 0.2)).rgb;',
-          'vec3 a = texture2D(tRoad, lrRot(0.25) * wuv / uRoadTile).rgb;',
-          'vec3 b = texture2D(tRoad, lrRot(1.65) * wuv / (uRoadTile * 2.6)).rgb;',
+          'vec3 a = texture2D(tRoad, lrRot(0.25) * wuv / uRoadTile, lod).rgb;',
+          'vec3 b = texture2D(tRoad, lrRot(1.65) * wuv / (uRoadTile * 2.6), lod).rgb;',
           'vec3 road = mix(a, b, 0.40 + 0.20 * m1.r);',
           'road *= 0.80 + 0.36 * (0.55 * m1.g + 0.45 * m2.g);',
           'diffuseColor.rgb *= road;',

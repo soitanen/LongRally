@@ -87,7 +87,7 @@ export class Renderer {
     this.scene.background = new THREE.Color(0xbfd4e6);
     this.scene.fog = new THREE.Fog(0xbfd4e6, 220, 900);
 
-    this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+    this.camera = new THREE.PerspectiveCamera(60, 1, 0.25, 2000);
 
     const hemi = new THREE.HemisphereLight(0xcfe5ff, 0x3a3a28, 1.1);
     this.scene.add(hemi);
