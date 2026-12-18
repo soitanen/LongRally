@@ -795,11 +795,23 @@ function demHeightAt(grid: DemGrid, x:number, y:number): number | null {
       return aa + (bb - aa) * ty;
     }
     // Nearest sampled cell in the corridor; null when outside it.
-    if (i00 === i00) return i00;
-    if (i10 === i10) return i10;
-    if (i01 === i01) return i01;
-    if (i11 === i11) return i11;
-    return null;
+    // Corners: i00 (cc0,rr0), i10 (c1,rr0), i01 (cc0,r1), i11 (c1,r1).
+    let bestDist = Infinity;
+    let best = null as number | null;
+    if (i00 === i00) { bestDist = (fx - cc0) ** 2 + (fy - rr0) ** 2; best = i00; }
+    if (i10 === i10) {
+      const d = (fx - c1) ** 2 + (fy - rr0) ** 2;
+      if (d < bestDist) { bestDist = d; best = i10; }
+    }
+    if (i01 === i01) {
+      const d = (fx - cc0) ** 2 + (fy - r1) ** 2;
+      if (d < bestDist) { best = i01; }
+    }
+    if (i11 === i11) {
+      const d = (fx - c1) ** 2 + (fy - r1) ** 2;
+      if (d < bestDist) { best = i11; }
+    }
+    return best;
   }
 
   const heights = grid.heights ?? [];
@@ -1054,13 +1066,16 @@ function applyRefinedNodes(
   for (const node of nodes) {
     const [ex, ey, eh] = node;
     const radius = node[3] ?? cell * 2.5;
+    if (!(radius > 0)) continue;
     const ec = (ex - x0) / cell;
     const er = (ey - y0) / cell;
-    if (ec + 2.5 < cMin || ec - 2.5 > cMax || er + 2.5 < rMin || er - 2.5 > rMax) continue;
-    const c0 = Math.max(cMin, Math.floor(ec - 2.5));
-    const c1 = Math.min(cMax, Math.ceil(ec + 2.5));
-    const r0 = Math.max(rMin, Math.floor(er - 2.5));
-    const r1 = Math.min(rMax, Math.ceil(er + 2.5));
+    // The window follows the node radius (metres), not a fixed 2.5 cells.
+    const span = radius / cell;
+    if (ec + span < cMin || ec - span > cMax || er + span < rMin || er - span > rMax) continue;
+    const c0 = Math.max(cMin, Math.floor(ec - span));
+    const c1 = Math.min(cMax, Math.ceil(ec + span));
+    const r0 = Math.max(rMin, Math.floor(er - span));
+    const r1 = Math.min(rMax, Math.ceil(er + span));
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const d = Math.hypot(x0 + c * cell - ex, y0 + r * cell - ey);
@@ -1127,7 +1142,12 @@ export function refreshTerrainRegion(
   applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], c0, c1, r0, r1);
 }
 
-/** World-space copy of the editor DEM: pixels to metres, refined nodes scaled. */
+/**
+ * World-space copy of the editor DEM: node x/y go from pixels to metres.
+ * The refined node radius is already in metres (see TerrainDemGrid.extra) and
+ * stays as is; a missing radius stays missing so applyRefinedNodes falls back
+ * to its default (2.5 terrain cells) instead of blending with radius 0.
+ */
 export function scaleTerrainDem(dem: DemGrid, scale: number): DemGrid {
   return {
     ...dem,
@@ -1135,7 +1155,9 @@ export function scaleTerrainDem(dem: DemGrid, scale: number): DemGrid {
     y0: dem.y0 * scale,
     cell: dem.cell * scale,
     extra: (dem.extra ?? []).map(([x, y, h, r]) =>
-      [x * scale, y * scale, h, (r ?? 0) * scale] as [number, number, number, number]),
+      r === undefined
+        ? ([x * scale, y * scale, h] as [number, number, number])
+        : ([x * scale, y * scale, h, r] as [number, number, number, number])),
   };
 }
 

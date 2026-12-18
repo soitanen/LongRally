@@ -560,7 +560,7 @@ async function pullDemHeights(): Promise<void> {
     const dem = state.terrainDem;
     const demMap = new Map<number, number>();
     for (const [c, r, h] of dem.cells ?? []) demMap.set(r * dem.cols + c, h);
-    const pointLimit = Math.max(20, cellPx * 0.5);
+    const pointLimit = Math.max(20, cellPx * state.scale * 0.5);
     for (const pt of state.points) {
       const c = Math.round((pt.x - dem.x0) / dem.cell);
       const r = Math.round((pt.y - dem.y0) / dem.cell);
@@ -853,9 +853,10 @@ function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): v
   let y0: number;
   let y1: number;
   if (drag.extra !== undefined && dem.extra?.[drag.extra]) {
-    // Refined nodes blend within 2.5 terrain cells of their centre.
+    // A refined node blends within its radius (metres) plus the terrain cell
+    // that samples it.
     const node = dem.extra[drag.extra];
-    const reach = terrain.cell * 4;
+    const reach = (node[3] ?? terrain.cell * 2.5) + terrain.cell * 2;
     x0 = node[0] * scale - reach;
     x1 = node[0] * scale + reach;
     y0 = node[1] * scale - reach;
@@ -886,7 +887,10 @@ function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): v
   cached.dem.cells = dem.cells;
   cached.dem.heights = dem.heights;
   cached.dem.extra = (dem.extra ?? []).map(
-    ([x, y, h, r]) => [x * scale, y * scale, h, (r ?? 0) * scale] as [number, number, number, number],
+    ([x, y, h, r]) =>
+      r === undefined
+        ? ([x * scale, y * scale, h] as [number, number, number])
+        : ([x * scale, y * scale, h, r] as [number, number, number, number]),
   );
   refreshTerrainRegion(terrain, cached.dem, cMin, cMax, rMin, rMax);
   // Only samples near the patched cells change height (24 m pad matches
@@ -1483,6 +1487,17 @@ function updateRuler(): void {
   rulerLabel.textContent = chosen >= 1000 ? `${chosen / 1000} км` : `${chosen} м`;
 }
 
+/** Deep copy of the editor DEM: terrain dragging edits its arrays in place. */
+function cloneTerrainDem(dem: TerrainDemGrid | null): TerrainDemGrid | null {
+  if (!dem) return null;
+  return {
+    ...dem,
+    heights: dem.heights ? [...dem.heights] : undefined,
+    cells: dem.cells ? dem.cells.map((c) => [...c] as [number, number, number]) : undefined,
+    extra: dem.extra ? dem.extra.map((e) => [...e] as [number, number, number, number?]) : undefined,
+  };
+}
+
 /* ---------- history ---------- */
 
 function snapshot(): Snapshot {
@@ -1492,7 +1507,7 @@ function snapshot(): Snapshot {
     halfWidth: state.halfWidth,
     calibrated: state.calibrated,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
-    terrainDem: state.terrainDem ?? null,
+    terrainDem: cloneTerrainDem(state.terrainDem),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -1513,9 +1528,7 @@ function applySnapshot(snap: Snapshot): void {
   state.halfWidth = snap.halfWidth;
   state.calibrated = snap.calibrated;
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
-  state.terrainDem = snap.terrainDem
-    ? { ...snap.terrainDem, heights: snap.terrainDem.heights ? [...snap.terrainDem.heights] : undefined, cells: snap.terrainDem.cells ? snap.terrainDem.cells.map((c) => [...c] as [number, number, number]) : undefined }
-    : null;
+  state.terrainDem = cloneTerrainDem(snap.terrainDem);
   state.props = (snap.props ?? []).map((p) => ({ ...p }));
   state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
   state.mode = snap.mode ?? state.mode;
