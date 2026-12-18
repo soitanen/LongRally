@@ -1,4 +1,4 @@
-import { sampleDemHeights, imagePointToLatLon } from './dem';
+import { sampleDemHeights, imagePointToLatLon, type DemSourceId } from './dem';
 import './editor.css';
 import { clamp } from '../math';
 import {
@@ -556,10 +556,12 @@ async function pullDemHeights(): Promise<void> {
     return;
   }
   const status = document.getElementById('dem-status');
+  const sourceEl = document.getElementById('dem-source') as HTMLSelectElement | null;
+  const source = (sourceEl?.value || 'terrarium14') as DemSourceId;
   if (status) status.textContent = 'DEM: загрузка...';
   try {
     const samples = state.points.map((pt) => imagePointToLatLon(state.geo!, pt.x, pt.y));
-    const heights = await sampleDemHeights(samples, 14, (done, total) => {
+    const heights = await sampleDemHeights(samples, source, (done, total) => {
       if (status) status.textContent = `DEM: ${done}/${total}`;
     });
     pushUndo();
@@ -628,7 +630,7 @@ async function pullDemHeights(): Promise<void> {
       gridCells.push([c, r]);
       gridPts.push(imagePointToLatLon(state.geo!, x0 + c * cellPx, y0 + r * cellPx));
     }
-    const gridHeights = await sampleDemHeights(gridPts, 14, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
+    const gridHeights = await sampleDemHeights(gridPts, source, (done,total)=>{ if(status) status.textContent = `DEM рельеф: ${done}/${total}`; });
     const cells: Array<[number, number, number]> = [];
     for (let i = 0; i < gridCells.length; i++) {
       const h = gridHeights[i];

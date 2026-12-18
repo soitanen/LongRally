@@ -515,6 +515,23 @@ button:disabled {
   color: var(--accent-2);
 }
 
+.dem-select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.dem-select option {
+  background: #141b10;
+  color: var(--ink);
+}
+
 .range-row {
   gap: 7px;
   flex-wrap: wrap;
