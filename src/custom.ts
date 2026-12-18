@@ -1,4 +1,4 @@
-import type { CustomTrackPoint } from './track';
+import { generateCustomTrack, type CustomTrackPoint, type DemGrid } from './track';
 
 /**
  * Hand-made stages saved by the editor. Everything lives in IndexedDB so the
@@ -146,7 +146,9 @@ export async function loadCustomTrack(id: string): Promise<CustomTrack | null> {
     request(tx.objectStore(IMAGES).get(id) as IDBRequest<CustomTrackImage | undefined>),
   ]);
   if (!meta || !geometry) return null;
-  return { ...meta, ...geometry, image: image?.blob ?? null };
+  const record = { ...meta, ...geometry, image: image?.blob ?? null };
+  bakeLegacyTerrainOffsets(record);
+  return record;
 }
 
 export async function saveCustomTrack(track: CustomTrack): Promise<void> {
@@ -313,6 +315,52 @@ export function trackToFile(track: CustomTrack, imageDataUrl: string | null): Cu
   };
 }
 
+/**
+ * Old tracks used `terrainDem.extra` nodes with a blend radius. Bake their
+ * result into per-vertex offsets so the same relief survives the new direct
+ * vertex editor. Called once when an old track is loaded; no redraw needed.
+ */
+export function bakeLegacyTerrainOffsets(track: {
+  points: CustomTrackPoint[];
+  scale: number;
+  halfWidth: number;
+  seed: number;
+  terrainDem?: DemGrid | null;
+  terrainOffsets?: Array<[number, number, number]>;
+}): void {
+  const dem = track.terrainDem;
+  if (!dem?.extra?.length || track.terrainOffsets?.length) return;
+  const options = { name: 'migration', seed: track.seed || 1, customId: 'migration' };
+  try {
+    const input = {
+      points: track.points,
+      scale: track.scale,
+      halfWidth: track.halfWidth,
+      terrainDem: dem,
+    };
+    const legacy = generateCustomTrack(input, options).terrain;
+    const plain = generateCustomTrack(
+      { ...input, terrainDem: { ...dem, extra: [] } },
+      options,
+    ).terrain;
+    if (legacy.cols !== plain.cols || legacy.rows !== plain.rows) return;
+    const offsets: Array<[number, number, number]> = [];
+    for (let r = 0; r < legacy.rows; r++) {
+      for (let c = 0; c < legacy.cols; c++) {
+        const idx = r * legacy.cols + c;
+        const dz = (legacy.heights[idx] ?? 0) - (plain.heights[idx] ?? 0);
+        if (Math.abs(dz) > 1e-3) {
+          offsets.push([legacy.x0 + c * legacy.cell, legacy.y0 + r * legacy.cell, dz]);
+        }
+      }
+    }
+    track.terrainOffsets = offsets;
+    dem.extra = [];
+  } catch (err) {
+    console.warn('[custom] legacy terrain migration skipped', err);
+  }
+}
+
 export interface ParsedTrackFile {
   id?: string;
   name: string;
@@ -380,7 +428,13 @@ export function parseTrackFile(text: string): ParsedTrackFile {
     : [];
   const mode = obj.mode === 'empty' || obj.mode === 'image' || obj.mode === 'geo' ? obj.mode : undefined;
   const id = typeof obj.id === 'string' && /^c[a-z0-9-]+$/i.test(obj.id) ? obj.id : undefined;
-  return { id, name, seed, points, scale, halfWidth, geo, image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null, terrainPaint, terrainDem, terrainOffsets, props, areas, mode };
+  const parsed: ParsedTrackFile = {
+    id, name, seed, points, scale, halfWidth, geo,
+    image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null,
+    terrainPaint, terrainDem, terrainOffsets, props, areas, mode,
+  };
+  bakeLegacyTerrainOffsets(parsed);
+  return parsed;
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {

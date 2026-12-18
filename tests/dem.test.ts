@@ -6,6 +6,7 @@ import {
   terrainHeightAt,
   type CustomTrackPoint,
 } from '../src/track';
+import { bakeLegacyTerrainOffsets } from '../src/custom';
 
 /**
  * DEM model:
@@ -134,6 +135,28 @@ assert.ok(Math.abs(terrainHeightAt(whole.terrain, 1730, 120) - terrainHeightAt(t
     + Math.round((1700 - shifted.terrain.x0) / shifted.terrain.cell));
   assert.ok(Math.abs(shifted.terrain.heights[idx] - t.heights[idx] - 10) < 0.01,
     'offset was lost on rebuild');
+}
+
+// Old tracks with radius-blended extra nodes are migrated to vertex offsets.
+{
+  const legacyExtra = patch((i, j) => (i === 0 && j === 0 ? 10 : 0));
+  const record: any = {
+    points: pts, scale, halfWidth: 3.8, seed: 7,
+    terrainDem: { ...dem, cells: cells.map((c) => [...c]), extra: legacyExtra },
+  };
+  bakeLegacyTerrainOffsets(record);
+  assert.equal(record.terrainDem.extra.length, 0, 'legacy extra nodes were not cleared');
+  assert.ok(record.terrainOffsets.length > 0, 'legacy nodes were not baked into offsets');
+  const migrated = generateCustomTrack(
+    { points: pts, scale, halfWidth: 3.8, terrainDem: record.terrainDem, terrainOffsets: record.terrainOffsets } as any,
+    { name: 'dem', seed: 7, customId: 'dem' },
+  );
+  const legacy = build(legacyExtra);
+  let diff = 0;
+  for (let i = 0; i < migrated.terrain.heights.length; i++) {
+    diff = Math.max(diff, Math.abs(migrated.terrain.heights[i] - legacy.terrain.heights[i]));
+  }
+  assert.ok(diff < 0.01, `migrated relief differs from the old track: ${diff}`);
 }
 
 // Points added without a height on a DEM stage take the DEM height.
