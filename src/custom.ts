@@ -71,6 +71,8 @@ export interface CustomTrackGeometry {
   terrainPaint?: TerrainPaintPoint[];
   /** Optional DEM base grid (image-pixel space, heights in metres). */
   terrainDem?: TerrainDemGrid | null;
+  /** Author's height offsets at terrain vertices (world metres). */
+  terrainOffsets?: Array<[number, number, number]>;
   /** Objects placed by hand in the editor (image-pixel space). */
   props?: CustomProp[];
   /** Forest / field zones drawn in the editor (image-pixel space). */
@@ -208,6 +210,8 @@ export interface CustomTrackFile {
   terrainPaint?: TerrainPaintPoint[];
   /** Optional DEM base grid (image-pixel space, heights in metres). */
   terrainDem?: TerrainDemGrid | null;
+  /** Author's height offsets at terrain vertices (world metres). */
+  terrainOffsets?: Array<[number, number, number]>;
   /** Objects placed by hand in the editor (image-pixel space). */
   props?: CustomProp[];
   /** Forest / field zones drawn in the editor (image-pixel space). */
@@ -302,6 +306,7 @@ export function trackToFile(track: CustomTrack, imageDataUrl: string | null): Cu
     imageDataUrl: imageDataUrl ?? null,
     terrainPaint: (track.terrainPaint ?? []).map((p) => ({ x: p.x, y: p.y, z: p.z, r: p.r })),
     terrainDem: track.terrainDem ?? null,
+    terrainOffsets: (track.terrainOffsets ?? []).map((o) => [...o] as [number, number, number]),
     props: (track.props ?? []).map((p) => ({ ...p })),
     areas: (track.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: track.mode,
@@ -319,6 +324,7 @@ export interface ParsedTrackFile {
   image: Blob | null;
   terrainPaint: TerrainPaintPoint[];
   terrainDem: TerrainDemGrid | null;
+  terrainOffsets: Array<[number, number, number]>;
   props: CustomProp[];
   areas: AreaPolygon[];
   mode?: 'image' | 'geo' | 'empty';
@@ -358,6 +364,12 @@ export function parseTrackFile(text: string): ParsedTrackFile {
     ? ((obj as any).terrainPaint as unknown[]).filter(isPaint).map((p: any) => ({ x: Number(p.x), y: Number(p.y), z: Number(p.z), r: Number(p.r) }))
     : [];
   const terrainDem = isDem((obj as any).terrainDem) ? (obj as any).terrainDem as TerrainDemGrid : null;
+  const terrainOffsets = Array.isArray((obj as any).terrainOffsets)
+    ? ((obj as any).terrainOffsets as unknown[])
+        .filter((o): o is [number, number, number] =>
+          Array.isArray(o) && o.length >= 3 && o.slice(0, 3).every((v) => typeof v === 'number' && Number.isFinite(v)))
+        .map((o) => [Number(o[0]), Number(o[1]), Number(o[2])] as [number, number, number])
+    : [];
   const seed = Number.isFinite(obj.seed) ? Math.max(1, Math.floor(Number(obj.seed))) : 1 + Math.floor(Math.random() * 2_000_000_000);
   const imageDataUrl = typeof obj.imageDataUrl === 'string' && obj.imageDataUrl.startsWith('data:image/') ? obj.imageDataUrl : null;
   const props = Array.isArray((obj as any).props)
@@ -368,7 +380,7 @@ export function parseTrackFile(text: string): ParsedTrackFile {
     : [];
   const mode = obj.mode === 'empty' || obj.mode === 'image' || obj.mode === 'geo' ? obj.mode : undefined;
   const id = typeof obj.id === 'string' && /^c[a-z0-9-]+$/i.test(obj.id) ? obj.id : undefined;
-  return { id, name, seed, points, scale, halfWidth, geo, image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null, terrainPaint, terrainDem, props, areas, mode };
+  return { id, name, seed, points, scale, halfWidth, geo, image: imageDataUrl ? dataUrlToBlob(imageDataUrl) : null, terrainPaint, terrainDem, terrainOffsets, props, areas, mode };
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {

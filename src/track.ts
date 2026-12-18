@@ -86,6 +86,8 @@ export interface Terrain {
   heights: Float32Array;
   /** Inputs used by refreshTerrainRegion; set by buildTerrain. */
   edit?: TerrainEditBase;
+  /** Author's height offsets at terrain vertices: [world x, world y, delta]. */
+  offsets?: Array<[number, number, number]>;
 }
 
 export interface Track {
@@ -903,7 +905,36 @@ function roadElevation(sm: TrackSample, dem?: DemGrid): number {
   return now + (sm.z - sm.demZ);
 }
 
-function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:number;z:number;r:number}> = [], dem?: DemGrid): Terrain {
+/** Add the author's vertex offsets, exactly at the rendered grid vertices. */
+function applyHeightOffsets(
+  heights: Float32Array,
+  x0: number,
+  y0: number,
+  cell: number,
+  cols: number,
+  rows: number,
+  offsets: Array<[number, number, number]> | undefined,
+  cMin = 0,
+  cMax = cols - 1,
+  rMin = 0,
+  rMax = rows - 1,
+): void {
+  if (!offsets?.length) return;
+  for (const [wx, wy, dz] of offsets) {
+    const c = Math.round((wx - x0) / cell);
+    const r = Math.round((wy - y0) / cell);
+    if (c < cMin || c > cMax || r < rMin || r > rMax || c < 0 || c >= cols || r < 0 || r >= rows) continue;
+    heights[r * cols + c] += dz;
+  }
+}
+
+function buildTerrain(
+  raw: RawTrack,
+  seed: number,
+  paint: Array<{x:number;y:number;z:number;r:number}> = [],
+  dem?: DemGrid,
+  offsets?: Array<[number, number, number]>,
+): Terrain {
   // No median filtering and no smoothing: the editor and the game both use the
   // exact heights the author sees. Bad DEM pixels are corrected by hand.
   const cell = 10; // metres (good balance for ~7km stage)
@@ -1073,10 +1104,12 @@ function buildTerrain(raw: RawTrack, seed: number, paint: Array<{x:number;y:numb
     }
   }
 
-  // Manually refined nodes are applied last so they keep their exact height.
+  // Manually refined nodes (legacy patches) and the new vertex offsets are
+  // applied last so they keep their exact heights.
   applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], 0, cols - 1, 0, rows - 1);
+  applyHeightOffsets(heights, x0, y0, cell, cols, rows, offsets);
 
-  return { x0, y0, cell, cols, rows, heights, edit: { seed, dist, roadZ, roadW, fallback } };
+  return { x0, y0, cell, cols, rows, heights, offsets, edit: { seed, dist, roadZ, roadW, fallback } };
 }
 
 /**
@@ -1211,6 +1244,7 @@ export function refreshTerrainRegion(
     }
   }
   applyRefinedNodes(heights, cols, rows, x0, y0, cell, dem?.extra ?? [], c0, c1, r0, r1);
+  applyHeightOffsets(heights, x0, y0, cell, cols, rows, terrain.offsets, c0, c1, r0, r1);
 }
 
 /**
@@ -1492,6 +1526,8 @@ export function generateCustomTrack(
     terrainDem?: DemGrid;
     props?: Array<{x:number;y:number;kind:Prop['kind'];size:number;heading?:number;scaleX?:number;scaleY?:number;scaleZ?:number}>;
     areas?: TrackArea[];
+    /** Author's height offsets at terrain vertices: [world x, world y, delta]. */
+    terrainOffsets?: Array<[number, number, number]>;
     /** Reuse a forest from an earlier build of the same geometry (editor). */
     trees?: Tree[];
   },
@@ -1512,7 +1548,7 @@ export function generateCustomTrack(
   const startS = Math.max(4, Math.min(10, length * 0.02));
   const finishS = length - Math.max(8, Math.min(14, length * 0.02));
   const paint = (input.terrainPaint ?? []).map(p => ({ x: p.x * input.scale, y: p.y * input.scale, z: p.z, r: p.r * input.scale }));
-  const terrain = buildTerrain(raw, seed, paint, dem as any);
+  const terrain = buildTerrain(raw, seed, paint, dem as any, input.terrainOffsets);
   layRoadOnTerrain(raw.samples, terrain);
 
   return {

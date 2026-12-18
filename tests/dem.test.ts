@@ -118,6 +118,24 @@ for (const [dx, dy] of [[0, 0], [10, 0], [-20, 0], [0, 20], [20, 20]]) {
 }
 assert.ok(Math.abs(terrainHeightAt(whole.terrain, 1730, 120) - terrainHeightAt(t, 1730, 120)) < 0.01, 'patch bleeds past its edge');
 
+// New-style editor offsets move exactly one rendered vertex, even inside the
+// road corridor, and survive a full rebuild.
+{
+  const offsets: Array<[number, number, number]> = [[1700, 0, 10]];
+  const shifted = generateCustomTrack(
+    { points: pts, scale, halfWidth: 3.8, terrainDem: { ...dem, cells: cells.map((c) => [...c]) }, terrainOffsets: offsets } as any,
+    { name: 'dem', seed: 7, customId: 'dem' },
+  );
+  assert.ok(Math.abs(terrainHeightAt(shifted.terrain, 1700, 0) - terrainHeightAt(t, 1700, 0) - 10) < 0.01,
+    'editor vertex offset did not move the road vertex');
+  assert.ok(Math.abs(terrainHeightAt(shifted.terrain, 1710, 0) - terrainHeightAt(t, 1710, 0)) < 0.01,
+    'editor vertex offset bled to the next vertex');
+  const idx = (Math.round((0 - shifted.terrain.y0) / shifted.terrain.cell) * shifted.terrain.cols
+    + Math.round((1700 - shifted.terrain.x0) / shifted.terrain.cell));
+  assert.ok(Math.abs(shifted.terrain.heights[idx] - t.heights[idx] - 10) < 0.01,
+    'offset was lost on rebuild');
+}
+
 // Points added without a height on a DEM stage take the DEM height.
 const zero = pts.map((p, i) => (i % 3 === 0 ? { ...p, z: 0 } : p));
 const lifted = liftUnsetPointHeights(zero, scale, { ...dem, x0: dem.x0 * scale, y0: dem.y0 * scale, cell: dem.cell * scale });

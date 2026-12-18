@@ -5,8 +5,6 @@ import {
   buildCustomRaw,
   extractNotes,
   generateCustomTrack,
-  refreshTerrainRegion,
-  scaleTerrainDem,
   terrainHeightAt,
   type CustomTrackPoint,
   type RawTrack,
@@ -49,6 +47,7 @@ interface Snapshot {
   calibrated: boolean;
   terrainPaint: TerrainPaintPoint[];
   terrainDem: TerrainDemGrid | null;
+  terrainOffsets: Record<string, number>;
   props: CustomProp[];
   areas: AreaPolygon[];
   mode: 'image' | 'geo' | 'empty';
@@ -117,6 +116,8 @@ const state = {
   dirty: false,
   terrainPaint: [] as TerrainPaintPoint[],
   terrainDem: null as TerrainDemGrid | null,
+  /** Author's height edits at terrain vertices, keyed by world 10 m cell. */
+  terrainOffsets: {} as Record<string, number>,
   brushRadius: 25,
   brushStrength: 2,
   props: [] as CustomProp[],
@@ -134,9 +135,10 @@ const flyKeys = new Set<string>();
 let lookDrag: { mx: number; my: number } | null = null;
 let selectedProp: number | null = null;
 let propDrag = false;
-let terrainDrag: { c: number; r: number; lastY: number; extra?: number } | null = null;
+let terrainDrag: { c: number; r: number; lastY: number } | null = null;
 let hoverNode: { c: number; r: number } | null = null;
-let hoverExtra: number | null = null;
+/** Vertices of the local editing grid; these are handles, not DEM nodes. */
+let gridHandles: Array<{ c: number; r: number }> = [];
 let localStep = 10; // metres; the terrain mesh is 10 m, a finer patch cannot show up in it
 let localAngle = 0;
 let gridPatchMode = false;
@@ -148,6 +150,32 @@ let forestSignature = '';
 let forestVersion = 0;
 /** forestVersion the current editorTrack.trees were generated for. */
 let treesVersion = -1;
+
+/** Terrain grid step used by buildTerrain; offsets are keyed by world cell. */
+const TERRAIN_CELL = 10;
+const vertexKey = (c: number, r: number): string => `${c},${r}`;
+
+function offsetArray(): Array<[number, number, number]> {
+  return Object.entries(state.terrainOffsets).map(([key, dz]) => {
+    const [c, r] = key.split(',').map(Number);
+    return [c * TERRAIN_CELL, r * TERRAIN_CELL, dz] as [number, number, number];
+  });
+}
+
+function loadOffsets(list: Array<[number, number, number]> | undefined): void {
+  state.terrainOffsets = {};
+  for (const [wx, wy, dz] of list ?? []) {
+    const c = Math.round(wx / TERRAIN_CELL);
+    const r = Math.round(wy / TERRAIN_CELL);
+    if (Math.abs(dz) > 1e-4) state.terrainOffsets[vertexKey(c, r)] = dz;
+  }
+}
+
+function setVertexOffset(c: number, r: number, dz: number): void {
+  const key = vertexKey(c, r);
+  if (Math.abs(dz) < 1e-3) delete state.terrainOffsets[key];
+  else state.terrainOffsets[key] = dz;
+}
 
 const cam = { x: 900, y: 560, zoom: 0.6 };
 let preview: RawTrack | null = null;
@@ -225,6 +253,7 @@ function rebuildEditorModel(): void {
         halfWidth: state.halfWidth,
         terrainPaint: state.terrainPaint,
         terrainDem: state.terrainDem as any,
+        terrainOffsets: offsetArray(),
         props: state.props,
         areas: state.areas,
         trees: reuseTrees,
@@ -245,91 +274,55 @@ function rebuildEditorModel(): void {
   }
 }
 
-/** Cheap live update of placed objects without rebuilding terrain/trees. */
-/** Create a rotated, locally refined node patch around an editor-pixel point. */
+/** Create a rotated local editing grid whose handles are terrain vertices. */
 function createGridPatch(x: number, y: number): void {
-  const dem = state.terrainDem;
-  if (!dem) return;
+  const terrain = editorTrack?.terrain;
+  if (!terrain) {
+    toast('Сначала переключитесь в 3D и постройте рельеф трассы.', true);
+    return;
+  }
   pushUndo();
-  if (!dem.extra) dem.extra = [];
   const scale = Math.max(0.001, state.scale);
   const angle = (localAngle * Math.PI) / 180;
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const half = Math.min(16, Math.max(2, Math.floor(12 / localStep)));
-  // A patch node covers one lattice cell (radius = step * 0.72 > step / sqrt 2),
-  // so every terrain vertex inside the patch lies within a node radius and the
-  // patch is gone by the next lattice point. The terrain grid is 10 m, so a
-  // finer step would fall between terrain vertices and do nothing.
-  const radius = localStep * 0.72;
-  const terrain = editorTrack?.terrain;
   const used = new Set<string>();
-  let created = 0;
+  gridHandles = [];
   for (let j = -half; j <= half; j++) {
     for (let i = -half; i <= half; i++) {
       const dx = i * localStep;
       const dy = j * localStep;
-      let wx = (x + (dx * cos - dy * sin) / scale) * scale;
-      let wy = (y + (dx * sin + dy * cos) / scale) * scale;
-      // The terrain mesh is made of 10 m cells: snap every patch node onto an
-      // actual mesh vertex. Otherwise dragging a node changes a point between
-      // vertices and the visible relief barely follows the input.
-      if (terrain) {
-        const c = Math.round((wx - terrain.x0) / terrain.cell);
-        const r = Math.round((wy - terrain.y0) / terrain.cell);
-        wx = terrain.x0 + c * terrain.cell;
-        wy = terrain.y0 + r * terrain.cell;
-      }
-      const key = `${Math.round(wx)},${Math.round(wy)}`;
+      const wx = (x + (dx * cos - dy * sin) / scale) * scale;
+      const wy = (y + (dx * sin + dy * cos) / scale) * scale;
+      const c = Math.round((wx - terrain.x0) / terrain.cell);
+      const r = Math.round((wy - terrain.y0) / terrain.cell);
+      if (c < 0 || r < 0 || c >= terrain.cols || r >= terrain.rows) continue;
+      const key = vertexKey(c, r);
       if (used.has(key)) continue;
       used.add(key);
-      const px = wx / scale;
-      const py = wy / scale;
-      // The patch starts on the surface the author sees: the terrain mesh
-      // when it is current (it includes the road corridor), otherwise the DEM
-      // interpolated at the node (not the nearest DEM node — that would make
-      // the patch a flat step at one grid node's height).
-      const h = editorTrack && !model3dDirty
-        ? terrainHeightAt(editorTrack.terrain, wx, wy)
-        : editorDemSampleAt(dem, px, py) ?? state.points[0]?.z ?? 0;
-      dem.extra.push([px, py, h, radius]);
-      created++;
+      gridHandles.push({ c, r });
     }
   }
-  bumpDemVersion(dem);
   gridPatchMode = false;
   const btn = document.getElementById('btn-grid-patch');
   if (btn) btn.textContent = 'Создать локальную сетку (клик по рельефу)';
   state.dirty = true;
-  model3dDirty = true;
   renderer3d?.setEditorGrid(editorGridSegments());
-  refreshPreview();
-  toast(`Локальная сетка: ${created} узлов, шаг ${localStep.toFixed(1)} м`);
+  toast(`Локальная сетка: ${gridHandles.length} вершин, шаг ${localStep.toFixed(1)} м`);
 }
 
-/** Wire grid built from the exact DEM nodes the user can drag. */
+/** Wire grid over the actual terrain vertices the editor can move. */
 function editorGridSegments(): number[] {
-  const dem = state.terrainDem;
-  if (!dem) return [];
-  const scale = Math.max(0.001, state.scale);
-  const cell = dem.cell * scale;
-  const x0 = dem.x0 * scale;
-  const y0 = dem.y0 * scale;
-  const heights = new Map<number, number>();
-  if (dem.heights) {
-    for (let r = 0; r < dem.rows; r++) {
-      for (let c = 0; c < dem.cols; c++) heights.set(r * dem.cols + c, dem.heights[r * dem.cols + c]);
-    }
-  } else {
-    for (const [c, r, h] of dem.cells ?? []) heights.set(r * dem.cols + c, h);
-  }
+  const t = editorTrack?.terrain;
+  if (!t) return [];
   const segments: number[] = [];
   const at = (c: number, r: number): [number, number, number] | null => {
-    const h = heights.get(r * dem.cols + c);
-    return h === undefined ? null : [x0 + c * cell, h, y0 + r * cell];
+    if (c < 0 || r < 0 || c >= t.cols || r >= t.rows) return null;
+    return [t.x0 + c * t.cell, t.heights[r * t.cols + c] ?? 0, t.y0 + r * t.cell];
   };
-  for (let r = 0; r < dem.rows; r++) {
-    for (let c = 0; c < dem.cols; c++) {
+  for (let r = 0; r < t.rows; r++) {
+    for (let c = 0; c < t.cols; c++) {
       const a = at(c, r);
       if (!a) continue;
       const right = at(c + 1, r);
@@ -338,37 +331,11 @@ function editorGridSegments(): number[] {
       if (down) segments.push(a[0], a[1], a[2], down[0], down[1], down[2]);
     }
   }
-
-  // Connect locally refined nodes to their neighbours (spatial hash keeps it
-  // linear even after several thousand extra nodes).
-  const extras = dem.extra ?? [];
-  if (extras.length > 1) {
-    const bucket = Math.max(4, (localStep / Math.max(0.001, state.scale)) * 2);
-    const threshold = (localStep / Math.max(0.001, state.scale)) * 1.5;
-    const buckets = new Map<string, number[]>();
-    for (let i = 0; i < extras.length; i++) {
-      const key = `${Math.floor(extras[i][0] / bucket)},${Math.floor(extras[i][1] / bucket)}`;
-      const arr = buckets.get(key) ?? [];
-      arr.push(i);
-      buckets.set(key, arr);
-    }
-    for (let i = 0; i < extras.length; i++) {
-      const bx = Math.floor(extras[i][0] / bucket);
-      const by = Math.floor(extras[i][1] / bucket);
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          for (const j of buckets.get(`${bx + dx},${by + dy}`) ?? []) {
-            if (j <= i) continue;
-            const d = Math.hypot(extras[i][0] - extras[j][0], extras[i][1] - extras[j][1]);
-            if (d > threshold) continue;
-            segments.push(
-              extras[i][0] * scale, extras[i][2], extras[i][1] * scale,
-              extras[j][0] * scale, extras[j][2], extras[j][1] * scale,
-            );
-          }
-        }
-      }
-    }
+  // Local grid handles get a second line so they stand out from the base mesh.
+  for (const h of gridHandles) {
+    const a = at(h.c, h.r);
+    if (!a) continue;
+    segments.push(a[0] - 2, a[1] + 0.1, a[2], a[0] + 2, a[1] + 0.1, a[2]);
   }
   return segments;
 }
@@ -907,104 +874,38 @@ function setEditorDemHeight(dem: TerrainDemGrid, c: number, r: number, h: number
 
 function moveTerrainNode(screenY: number, metresPerScreenPx: number): void {
   const drag = terrainDrag;
-  if (!drag || !state.terrainDem) return;
-  const dy = screenY - drag.lastY;
+  const terrain = editorTrack?.terrain;
+  if (!drag || !terrain) return;
+  const dy = drag.lastY - screenY;
   drag.lastY = screenY;
   if (!dy) return;
-  if (drag.extra !== undefined && state.terrainDem.extra?.[drag.extra]) {
-    const node = state.terrainDem.extra[drag.extra];
-    node[2] -= dy * metresPerScreenPx;
-    bumpDemVersion(state.terrainDem);
-  } else {
-    const h = editorDemHeight(state.terrainDem, drag.c, drag.r);
-    if (h === null) return;
-    setEditorDemHeight(state.terrainDem, drag.c, drag.r, h - dy * metresPerScreenPx);
-  }
+  // Drag the actual rendered vertex, 1:1 with the mouse. The offset is kept
+  // separately so a later full rebuild (or DEM re-import) does not lose it.
+  const idx = drag.r * terrain.cols + drag.c;
+  const delta = dy * metresPerScreenPx;
+  terrain.heights[idx] = (terrain.heights[idx] ?? 0) + delta;
+  const key = vertexKey(drag.c, drag.r);
+  setVertexOffset(drag.c, drag.r, (state.terrainOffsets[key] ?? 0) + delta);
   state.dirty = true;
-  renderer3d?.setEditorGrid(editorGridSegments());
-  // In the 3D view patch only the cells around the node while dragging; the
-  // full rebuild runs once when the pointer is released.
-  if (viewMode === '3d' && editorTrack && editorTrack.terrain.edit) refreshTerrainAround(drag);
-  else model3dDirty = true;
-}
-
-/** World-space view of state.terrainDem reused between drag frames. */
-let scaledEditorDem: { src: TerrainDemGrid; scale: number; dem: ReturnType<typeof scaleTerrainDem> } | null = null;
-
-/**
- * Editor, 3D view: after a relief node moved, recompute only the terrain cells
- * it touches (refreshTerrainRegion mirrors buildTerrain exactly) and patch the
- * terrain mesh in place. The road is part of the mesh texture, so it follows.
- */
-function refreshTerrainAround(drag: { c: number; r: number; extra?: number }): void {
-  const track = editorTrack;
-  const dem = state.terrainDem;
-  if (!track || !dem || !track.terrain.edit) {
-    model3dDirty = true;
-    return;
-  }
-  const scale = Math.max(0.001, state.scale);
-  const terrain = track.terrain;
-  let x0: number;
-  let x1: number;
-  let y0: number;
-  let y1: number;
-  if (drag.extra !== undefined && dem.extra?.[drag.extra]) {
-    // A refined node blends within its radius (metres) plus the terrain cell
-    // that samples it.
-    const node = dem.extra[drag.extra];
-    const reach = (node[3] ?? terrain.cell * 2.5) + terrain.cell * 2;
-    x0 = node[0] * scale - reach;
-    x1 = node[0] * scale + reach;
-    y0 = node[1] * scale - reach;
-    y1 = node[1] * scale + reach;
-  } else {
-    // A DEM node feeds the bilinear interpolation of its four surrounding quads.
-    const wx = (dem.x0 + drag.c * dem.cell) * scale;
-    const wy = (dem.y0 + drag.r * dem.cell) * scale;
-    const reach = dem.cell * scale + terrain.cell * 2;
-    x0 = wx - reach;
-    x1 = wx + reach;
-    y0 = wy - reach;
-    y1 = wy + reach;
-  }
-  const cMin = Math.floor((x0 - terrain.x0) / terrain.cell);
-  const cMax = Math.ceil((x1 - terrain.x0) / terrain.cell);
-  const rMin = Math.floor((y0 - terrain.y0) / terrain.cell);
-  const rMax = Math.ceil((y1 - terrain.y0) / terrain.cell);
-  // Reuse one scaled DEM object: its cell/height arrays are the editor's own
-  // (edits are in place), only the version and the scaled extra nodes have to
-  // be brought up to date so the DEM index is not rebuilt from scratch.
-  let cached = scaledEditorDem;
-  if (!cached || cached.src !== dem || cached.scale !== scale) {
-    cached = { src: dem, scale, dem: scaleTerrainDem(dem, scale) };
-    scaledEditorDem = cached;
-  }
-  cached.dem.version = dem.version ?? 0;
-  cached.dem.cells = dem.cells;
-  cached.dem.heights = dem.heights;
-  cached.dem.extra = (dem.extra ?? []).map(
-    ([x, y, h, r]) =>
-      r === undefined
-        ? ([x * scale, y * scale, h] as [number, number, number])
-        : ([x * scale, y * scale, h, r] as [number, number, number, number]),
+  renderer3d?.updateTerrainRegion(
+    Math.max(0, drag.c - 1), Math.min(terrain.cols - 1, drag.c + 1),
+    Math.max(0, drag.r - 1), Math.min(terrain.rows - 1, drag.r + 1),
   );
-  refreshTerrainRegion(terrain, cached.dem, cMin, cMax, rMin, rMax);
-  // The road is part of the terrain surface now, so there are no separate
-  // sample heights to re-lay after a relief edit.
-  renderer3d?.updateTerrainRegion(cMin, cMax, rMin, rMax);
+  renderer3d?.setEditorGrid(editorGridSegments());
 }
 
-function nearestExtraNode(x: number, y: number, radiusPx: number): number | null {
-  const extras = state.terrainDem?.extra;
-  if (!extras) return null;
-  let best = -1;
-  let bestD = radiusPx;
-  for (let i = 0; i < extras.length; i++) {
-    const d = Math.hypot(x - extras[i][0], y - extras[i][1]);
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  return best >= 0 ? best : null;
+/** Closest terrain grid vertex to an editor-pixel point, within radiusPx. */
+function nearestTerrainVertex(x: number, y: number, radiusPx: number): { c: number; r: number } | null {
+  const t = editorTrack?.terrain;
+  if (!t) return null;
+  const scale = Math.max(0.001, state.scale);
+  const c = Math.round((x * scale - t.x0) / t.cell);
+  const r = Math.round((y * scale - t.y0) / t.cell);
+  if (c < 0 || r < 0 || c >= t.cols || r >= t.rows) return null;
+  const wx = t.x0 + c * t.cell;
+  const wy = t.y0 + r * t.cell;
+  if (Math.hypot(x - wx / scale, y - wy / scale) > radiusPx) return null;
+  return { c, r };
 }
 
 function nearestDemNode(x: number, y: number): { c: number; r: number } | null {
@@ -1219,25 +1120,12 @@ function drawRawDem(): void {
   }
   c.restore();
 
-  if (hoverExtra !== null && dem.extra?.[hoverExtra] && state.tool === 'terrain') {
-    const node = dem.extra[hoverExtra];
-    const sx = (node[0] - cam.x) * cam.zoom + viewW / 2;
-    const sy = (node[1] - cam.y) * cam.zoom + viewH / 2;
-    ctx!.font = 'bold 12px monospace';
-    ctx!.fillStyle = '#10160d';
-    ctx!.fillRect(sx + 8, sy - 26, 82, 20);
-    ctx!.fillStyle = '#bff0ff';
-    ctx!.fillText(`${node[2].toFixed(2)} м`, sx + 12, sy - 12);
-    ctx!.beginPath();
-    ctx!.arc(sx, sy, 8, 0, Math.PI * 2);
-    ctx!.strokeStyle = '#ffffff';
-    ctx!.lineWidth = 2;
-    ctx!.stroke();
-  } else if (hoverNode && state.tool === 'terrain') {
-    const h = editorDemHeight(dem, hoverNode.c, hoverNode.r);
-    if (h !== null) {
-      const sx = (dem.x0 + hoverNode.c * dem.cell - cam.x) * cam.zoom + viewW / 2;
-      const sy = (dem.y0 + hoverNode.r * dem.cell - cam.y) * cam.zoom + viewH / 2;
+  if (hoverNode && state.tool === 'terrain' && editorTrack) {
+    const t = editorTrack.terrain;
+    const h = t.heights[hoverNode.r * t.cols + hoverNode.c];
+    if (h !== undefined) {
+      const sx = (t.x0 + hoverNode.c * t.cell - cam.x) * cam.zoom + viewW / 2;
+      const sy = (t.y0 + hoverNode.r * t.cell - cam.y) * cam.zoom + viewH / 2;
       ctx!.font = 'bold 12px monospace';
       ctx!.fillStyle = '#10160d';
       ctx!.fillRect(sx + 8, sy - 26, 78, 20);
@@ -1612,6 +1500,7 @@ function snapshot(): Snapshot {
     calibrated: state.calibrated,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: cloneTerrainDem(state.terrainDem),
+    terrainOffsets: { ...state.terrainOffsets },
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -1633,6 +1522,8 @@ function applySnapshot(snap: Snapshot): void {
   state.calibrated = snap.calibrated;
   state.terrainPaint = (snap.terrainPaint ?? []).map((p) => ({ ...p }));
   state.terrainDem = cloneTerrainDem(snap.terrainDem);
+  state.terrainOffsets = { ...(snap.terrainOffsets ?? {}) };
+  model3dDirty = true;
   state.props = (snap.props ?? []).map((p) => ({ ...p }));
   state.areas = (snap.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
   state.mode = snap.mode ?? state.mode;
@@ -1736,7 +1627,7 @@ function updateCursor(): void {
 function updateTerrainTip(clientX: number, clientY: number, nx: number, ny: number): void {
   const tip = document.getElementById('terrain-tip');
   if (!tip) return;
-  if (state.tool !== 'terrain' || !state.terrainDem) {
+  if (state.tool !== 'terrain' || !editorTrack) {
     tip.classList.add('hidden');
     renderer3d?.setHoveredNode(null);
     return;
@@ -1746,26 +1637,14 @@ function updateTerrainTip(clientX: number, clientY: number, nx: number, ny: numb
   const scale = Math.max(0.001, state.scale);
   const px = hit.x / scale;
   const py = hit.y / scale;
-  const extraIndex = nearestExtraNode(px, py, 12 / scale);
   let height: number | null = null;
   let marker: { x: number; y: number; z: number } | null = null;
-  if (extraIndex !== null) {
-    const node = state.terrainDem.extra?.[extraIndex];
-    if (node) {
-      height = node[2];
-      marker = { x: node[0] * scale, y: node[2], z: node[1] * scale };
-    }
-  } else {
-    const node = nearestDemNode(px, py);
-    if (node) {
-      height = editorDemHeight(state.terrainDem, node.c, node.r);
-      if (height !== null) {
-        marker = {
-          x: (state.terrainDem.x0 + node.c * state.terrainDem.cell) * scale,
-          y: height,
-          z: (state.terrainDem.y0 + node.r * state.terrainDem.cell) * scale,
-        };
-      }
+  const vertex = nearestTerrainVertex(px, py, 12 / scale);
+  if (vertex) {
+    const t = editorTrack.terrain;
+    height = t.heights[vertex.r * t.cols + vertex.c] ?? null;
+    if (height !== null) {
+      marker = { x: t.x0 + vertex.c * t.cell, y: height, z: t.y0 + vertex.r * t.cell };
     }
   }
   renderer3d?.setHoveredNode(marker);
@@ -1972,23 +1851,12 @@ function bindUi(): void {
     const py = hit.y / Math.max(0.001, state.scale);
 
     if (state.tool === 'terrain') {
-      const dem = state.terrainDem;
-      if (!dem) return;
       if (gridPatchMode) { createGridPatch(px, py); return; }
-      const extraIndex = nearestExtraNode(px, py, Math.max(3, localStep * 0.6) / Math.max(0.001, state.scale));
-      if (extraIndex !== null) {
-        pushUndo();
-        terrainDrag = { c: 0, r: 0, lastY: event.clientY, extra: extraIndex };
-        hoverExtra = extraIndex;
-        try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
-        return;
-      }
-      const c = Math.round((px - dem.x0) / dem.cell);
-      const r = Math.round((py - dem.y0) / dem.cell);
-      if (editorDemHeight(dem, c, r) === null) return;
+      const vertex = nearestTerrainVertex(px, py, Math.max(8, localStep) / Math.max(0.001, state.scale));
+      if (!vertex) return;
       pushUndo();
-      terrainDrag = { c, r, lastY: event.clientY };
-      hoverNode = { c, r };
+      terrainDrag = { ...vertex, lastY: event.clientY };
+      hoverNode = vertex;
       try { canvas3d.setPointerCapture(event.pointerId); } catch { /* synthetic events */ }
       return;
     }
@@ -2211,30 +2079,19 @@ function onPointerDown(event: PointerEvent): void {
   }
 
   if (state.tool === 'terrain') {
-    if (!state.terrainDem) {
-      toast('Сначала подтяните DEM высоты', true);
+    if (!editorTrack) {
+      toast('Сначала постройте рельеф трассы', true);
       return;
     }
     if (gridPatchMode) { createGridPatch(pos.x, pos.y); return; }
-    const dem = state.terrainDem;
-    const extraIndex = nearestExtraNode(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
-    if (extraIndex !== null) {
-      pushUndo();
-      terrainDrag = { c: 0, r: 0, lastY: pos.my, extra: extraIndex };
-      hoverExtra = extraIndex;
-      canvas.setPointerCapture(event.pointerId);
-      return;
-    }
-    const c = Math.round((pos.x - dem.x0) / dem.cell);
-    const r = Math.round((pos.y - dem.y0) / dem.cell);
-    const h = editorDemHeight(dem, c, r);
-    if (h === null) {
-      toast('Узел рельефа здесь отсутствует — добавьте его двойным кликом', true);
+    const vertex = nearestTerrainVertex(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
+    if (!vertex) {
+      toast('Рядом нет вершины рельефа', true);
       return;
     }
     pushUndo();
-    terrainDrag = { c, r, lastY: pos.my };
-    hoverNode = { c, r };
+    terrainDrag = { ...vertex, lastY: pos.my };
+    hoverNode = vertex;
     canvas.setPointerCapture(event.pointerId);
     return;
   }
@@ -2331,8 +2188,7 @@ function onPointerMove(event: PointerEvent): void {
     return;
   }
   if (state.tool === 'terrain') {
-    hoverExtra = nearestExtraNode(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
-    hoverNode = hoverExtra === null ? nearestDemNode(pos.x, pos.y) : null;
+    hoverNode = nearestTerrainVertex(pos.x, pos.y, Math.max(8, localStep / Math.max(0.001, state.scale)));
   }
 
   if (pan) {
@@ -2368,6 +2224,7 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (terrainDrag) model3dDirty = true;
   terrainDrag = null;
   if (drag) {
     drag = null;
@@ -2654,6 +2511,8 @@ async function showBasemap(): Promise<void> {
   state.points = [];
   state.terrainPaint = [];
   state.terrainDem = null;
+  loadOffsets([]);
+  gridHandles = [];
   state.selected = null;
   state.hoverPoint = -1;
   state.hoverSegment = -1;
@@ -2746,6 +2605,7 @@ async function refreshTracks(): Promise<void> {
             geo: parsed.geo ?? null,
             terrainPaint: parsed.terrainPaint,
             terrainDem: parsed.terrainDem,
+            terrainOffsets: parsed.terrainOffsets,
             props: parsed.props,
             areas: parsed.areas,
             mode: parsed.mode,
@@ -2808,6 +2668,7 @@ async function openSaved(id: string): Promise<void> {
     state.geo = record.geo ? { ...record.geo } : null;
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
+    loadOffsets((record as any).terrainOffsets);
     fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
@@ -2913,6 +2774,7 @@ async function saveTrack(showToast = true): Promise<boolean> {
     geo: state.geo ? { ...state.geo } : null,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
+    terrainOffsets: offsetArray(),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -2961,6 +2823,7 @@ async function exportTrack(): Promise<void> {
     geo: state.geo ? { ...state.geo } : null,
     terrainPaint: state.terrainPaint.map((p) => ({ ...p })),
     terrainDem: state.terrainDem ?? null,
+    terrainOffsets: offsetArray(),
     props: state.props.map((p) => ({ ...p })),
     areas: state.areas.map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) })),
     mode: state.mode,
@@ -2996,6 +2859,7 @@ async function importTrackFile(file: File): Promise<void> {
       geo: parsed.geo ? { ...parsed.geo } : null,
       terrainPaint: parsed.terrainPaint,
       terrainDem: parsed.terrainDem,
+      terrainOffsets: parsed.terrainOffsets,
       props: parsed.props,
       areas: parsed.areas,
       mode: parsed.mode,
@@ -3012,6 +2876,7 @@ async function importTrackFile(file: File): Promise<void> {
     state.geo = record.geo ? { ...record.geo } : null;
     state.terrainPaint = (record.terrainPaint ?? []).map((p) => ({ ...p }));
     state.terrainDem = record.terrainDem ?? null;
+    loadOffsets((record as any).terrainOffsets);
     fixUnsetPointHeights();
     state.props = (record.props ?? []).map((p) => ({ ...p }));
     state.areas = (record.areas ?? []).map((a) => ({ kind: a.kind, points: a.points.map((p) => ({ ...p })) }));
@@ -3137,6 +3002,8 @@ async function setEmptyMode(): Promise<void> {
   state.points = [];
   state.terrainPaint = [];
   state.terrainDem = null;
+  loadOffsets([]);
+  gridHandles = [];
   state.props = [];
   state.areas = [];
   state.mode = 'empty';
