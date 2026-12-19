@@ -121,4 +121,17 @@ function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof n
   console.log(`clean wheel loads: rest ${rest.wheels.map((w) => w.toFixed(0)).join('/')} kg, front ${front.toFixed(0)} vs rear ${rear.toFixed(0)} kg`);
 }
 
+// Airborne aerodynamic drag slows the car even with no wheel contact.
+{
+  const car = createCar(0, 0, 0);
+  car.z = 100;
+  car.vx = 30;
+  car.vy = 0;
+  car.vz = 0;
+  run(car, 1, noInput, tarmac);
+  assert.ok(car.vx < 29.9 && car.vx > 28.5, `air drag should slow 30 m/s, got ${car.vx}`);
+  assert.ok(car.z > 50, 'test car should still be airborne');
+  console.log(`clean air drag: 108.0 -> ${(car.vx * 3.6).toFixed(1)} km/h in 1 s airborne`);
+}
+
 console.log('clean-physics tests passed');

@@ -687,7 +687,15 @@ export class Vehicle {
       rollTorque += w.suspensionForce * (w.localY - s.com.y);
       groundedCount++;
     }
-    snap.vz = clamp(snap.vz + ((fz - mass * GRAVITY) / mass) * dt, -40, 40);
+    // Aerodynamic drag acts on the full 3D velocity (also while airborne);
+    // the vertical component damps the fall, not only the horizontal motion.
+    const airSpeed = Math.hypot(snap.vx, snap.vy, snap.vz);
+    const airDragFactor = 0.5 * AIR_DENSITY * s.dragArea * airSpeed;
+    snap.vz = clamp(
+      snap.vz + ((fz - mass * GRAVITY - airDragFactor * snap.vz) / mass) * dt,
+      -40,
+      40,
+    );
     snap.vz *= Math.exp(-0.02 * dt);
     snap.z += snap.vz * dt;
     if (!Number.isFinite(snap.z) || !Number.isFinite(snap.vz)) {
@@ -715,9 +723,8 @@ export class Vehicle {
       fx -= mass * GRAVITY * centerGround.gx * (groundedCount / this.wheels.length);
       fy -= mass * GRAVITY * centerGround.gy * (groundedCount / this.wheels.length);
     }
-    const dragMag = 0.5 * AIR_DENSITY * s.dragArea * speed;
-    fx -= dragMag * snap.vx;
-    fy -= dragMag * snap.vy;
+    fx -= airDragFactor * snap.vx;
+    fy -= airDragFactor * snap.vy;
 
     snap.vx += (fx / mass) * dt;
     snap.vy += (fy / mass) * dt;
