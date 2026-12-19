@@ -288,8 +288,13 @@ export class Vehicle {
     const wantsReverse = !forwardBrake && rawInput.brake > 0.05 && rawInput.throttle < 0.05 && travelSpeed <= 1.0;
     const rawThrottle = forwardBrake ? 0 : wantsReverse ? -rawInput.brake : clamp01(rawInput.throttle);
     const rawBrake = forwardBrake ? clamp01(rawInput.throttle) : burnout > 0 || wantsReverse ? 0 : clamp01(rawInput.brake);
+    // The overload throttle limit belongs to traction control only. With just
+    // the steering assist enabled, cornering must not cut the driver's gas.
     const ramps = assistToggles.enabled
-      ? applyPedalRamps(rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this, this.drivenOverload())
+      ? applyPedalRamps(
+          rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this,
+          assistToggles.traction ? this.drivenOverload() : 0,
+        )
       : { throttle: rawThrottle, brake: rawBrake };
     const throttle = ramps.throttle;
     const brake = ramps.brake;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assistToggles, createCar, setAssistsEnabled, simulateCar, type SurfaceGrip } from '../src/physics';
+import { assistToggles, createCar, effectiveControls, setAssistsEnabled, simulateCar, type SurfaceGrip } from '../src/physics';
 
 const gravel: SurfaceGrip = { grip: 0.74, rolling: 1.1, rollingResistance: 0.015, drag: 0.0008, roughness: 0.6 };
 const dt = 1 / 50;
@@ -54,6 +54,33 @@ const withoutStability = yawAfterRelease(false);
 assert.ok(
   Math.abs(withStability) < Math.abs(withoutStability) * 0.8,
   `yaw damping/cap should reduce yaw, got ${withStability} vs ${withoutStability}`,
+);
+
+// Steering assist alone must never cut the throttle while cornering.
+function minThrottleInTurn(traction: boolean): number {
+  setAssistsEnabled(true);
+  assistToggles.steering = true;
+  assistToggles.traction = traction;
+  assistToggles.drift = false;
+  assistToggles.brakes = false;
+  assistToggles.reverseSpin = false;
+  assistToggles.yawStability = false;
+  const car = createCar(0, 0, 0);
+  for (let i = 0; i < 400; i++) {
+    simulateCar(car, { throttle: 1, brake: 0, steer: 0, handbrake: false }, gravel, dt);
+  }
+  let minThrottle = 1;
+  for (let i = 0; i < 150; i++) {
+    simulateCar(car, { throttle: 1, brake: 0, steer: 1, handbrake: false }, gravel, dt);
+    minThrottle = Math.min(minThrottle, effectiveControls(car).throttle);
+  }
+  return minThrottle;
+}
+
+const steeringOnlyThrottle = minThrottleInTurn(false);
+assert.ok(
+  steeringOnlyThrottle > 0.98,
+  `steering assist alone should not cut throttle, got ${steeringOnlyThrottle.toFixed(2)}`,
 );
 
 // Put the shared toggles back for any later code in this process.
