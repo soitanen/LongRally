@@ -19,15 +19,6 @@ function reverseDelta(reverseSpin: boolean): number {
 }
 
 function yawAfterRelease(yawStability: boolean): number {
-  setAssistsEnabled(false);
-  const car = createCar(0, 0, 0);
-  for (let i = 0; i < 300; i++) {
-    simulateCar(car, { throttle: 1, brake: 0, steer: 0, handbrake: false }, gravel, dt);
-  }
-  for (let i = 0; i < 40; i++) {
-    simulateCar(car, { throttle: 0, brake: 0, steer: 1, handbrake: false }, gravel, dt);
-  }
-  const before = car.yawRate;
   setAssistsEnabled(true);
   assistToggles.steering = false;
   assistToggles.traction = false;
@@ -35,10 +26,14 @@ function yawAfterRelease(yawStability: boolean): number {
   assistToggles.brakes = false;
   assistToggles.reverseSpin = false;
   assistToggles.yawStability = yawStability;
+  const car = createCar(0, 0, 0);
+  // Airborne: no tire forces, so the yaw change is purely the stabiliser.
+  car.z = 100;
+  car.vz = 0;
+  car.yawRate = 1;
   for (let i = 0; i < 20; i++) {
     simulateCar(car, { throttle: 0, brake: 0, steer: 0, handbrake: false }, gravel, dt);
   }
-  assert.ok(Math.abs(before) > 0.05, 'test setup should leave some yaw rate');
   return car.yawRate;
 }
 

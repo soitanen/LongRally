@@ -163,6 +163,11 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
   const rearPosition = -rearAxle;
   // The spec puts the turn centre on the rear axle, not between axles.
   const turnCenter = rearPosition;
+  // maxSteer is the full-lock angle of the inner front wheel; the outer wheel
+  // gets the smaller Ackermann angle. Convert it to the turn radius of the
+  // turn-centre line (rear axle) used by the steering model.
+  const lockSteer = clamp(spec.maxSteer, 0.1, 1.4);
+  const lockTurnRadius = wheelbase / Math.tan(lockSteer) + trackWidth * 0.5;
   // Default rigid-body inertia (uniform box approximation). Each car can
   // override it in car.json; real cars are not uniform boxes, so tuned values
   // are expected for the handling to feel right.
@@ -174,7 +179,9 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
     pitch: (mass * (bodyLength * bodyLength + bodyHeight * bodyHeight)) / 12,
     roll: (mass * (bodyWidth * bodyWidth + bodyHeight * bodyHeight)) / 12,
   };
-  const turningCircle = clamp((2 * wheelbase) / Math.max(0.1, Math.tan(spec.maxSteer)) * 1.35, 8, 14);
+  // Controller turning circle at the turn-centre line (smaller than the
+  // data-sheet outer-wheel circle). Explicit vehicle.turningCircle overrides it.
+  const turningCircle = clamp(2 * lockTurnRadius, 6, 20);
 
   const torquePoints = spec.torqueCurve.slice().sort((a, b) => a[0] - b[0]);
   const maxTorque = Math.max(1, ...torquePoints.map((p) => p[1]));

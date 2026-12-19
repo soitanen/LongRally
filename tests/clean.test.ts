@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCar, resetCar, setAssistsEnabled, simulateCar, speedKmh, wheelLoads } from '../src/physics';
+import { createCar, debugVehicle, getActiveCarSpec, resetCar, setAssistsEnabled, simulateCar, speedKmh, wheelLoads } from '../src/physics';
 import type { SurfaceGrip } from '../src/physics';
 
 /** Production default: every driving aid and the yaw stabiliser is off. */
@@ -132,6 +132,25 @@ function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof n
   assert.ok(car.vx < 29.9 && car.vx > 28.5, `air drag should slow 30 m/s, got ${car.vx}`);
   assert.ok(car.z > 50, 'test car should still be airborne');
   console.log(`clean air drag: 108.0 -> ${(car.vx * 3.6).toFixed(1)} km/h in 1 s airborne`);
+}
+
+// maxSteer is the inner front wheel at full lock; Ackermann makes the outer
+// wheel turn less, and the same holds symmetrically for left and right turns.
+{
+  const maxSteer = getActiveCarSpec().maxSteer;
+  for (const steer of [1, -1]) {
+    const car = createCar(0, 0, 0);
+    simulateCar(car, { ...noInput, steer }, tarmac, dt);
+    const vehicle = debugVehicle(car) as any;
+    const front = vehicle.wheels.filter((w: any) => w.axleIndex === 0);
+    const inner = front.find((w: any) => Math.sign(w.side) === Math.sign(steer));
+    const outer = front.find((w: any) => Math.sign(w.side) === -Math.sign(steer));
+    assert.ok(Math.abs(Math.abs(inner.steerAngle) - maxSteer) < 0.01,
+      `inner wheel should reach maxSteer ${maxSteer}, got ${inner.steerAngle}`);
+    assert.ok(Math.abs(inner.steerAngle) > Math.abs(outer.steerAngle) + 0.05,
+      `Ackermann: inner ${inner.steerAngle} should exceed outer ${outer.steerAngle}`);
+  }
+  console.log(`clean steering: Ackermann ok, inner ${(maxSteer * 180 / Math.PI).toFixed(1)}° at full lock`);
 }
 
 console.log('clean-physics tests passed');

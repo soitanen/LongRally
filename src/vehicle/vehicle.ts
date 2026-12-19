@@ -846,7 +846,10 @@ export class Vehicle {
     const halfTrack = w.axle.trackWidth * 0.5;
     const inner = Math.atan2(offset, turnRadius - halfTrack);
     const outer = Math.atan2(offset, turnRadius + halfTrack);
-    return steer > 0 ? (w.side > 0 ? inner : outer) : w.side > 0 ? -inner : -outer;
+    // Positive steer turns right: the right (side +1) wheel is inner. For a
+    // left turn the left wheel (side -1) is inner, so the sides swap.
+    if (steer > 0) return w.side > 0 ? inner : outer;
+    return w.side > 0 ? -outer : -inner;
   }
 
   private drivenSlip(throttle: number): number {
