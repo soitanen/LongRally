@@ -7,6 +7,11 @@
     "hood": { "x": 1.05, "y": 0, "z": 1.24 },
     "dash": { "x": 0.4, "y": 0, "z": 1.18 }
   },
+  "vehicle": {
+    "weightDistributionFront": 0.57,
+    "comHeight": 0.52,
+    "inertia": { "yaw": 2800, "pitch": 2800, "roll": 650 }
+  },
   "mass": 1540,
   "wheelbase": 2.65,
   "frontAxle": 1.3,

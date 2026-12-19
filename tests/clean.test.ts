@@ -110,6 +110,8 @@ function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof n
   const sum = rest.wheels.reduce((a, b) => a + b, 0);
   assert.ok(rest.wheels.every((w) => w >= 0 && Number.isFinite(w)), `bad wheel loads ${rest.wheels}`);
   assert.ok(Math.abs(sum - rest.mass) / rest.mass < 0.08, `wheel loads sum ${sum} vs mass ${rest.mass}`);
+  assert.ok(rest.wheels[0] + rest.wheels[1] > rest.wheels[2] + rest.wheels[3],
+    `rest weight should be front-biased: ${rest.wheels}`);
   run(car, 5, { ...noInput, throttle: 1 }, tarmac);
   run(car, 0.25, { ...noInput, brake: 1 }, tarmac);
   const braking = wheelLoads(car);

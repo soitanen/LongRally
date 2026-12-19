@@ -36,6 +36,8 @@ interface WheelEntry {
   load: number;
   /** Spring compression this step, metres. */
   compression: number;
+  /** Static spring preload for this corner, N (level ride with shifted CoM). */
+  preload: number;
   /** Force from spring + damper + anti-roll, N. */
   suspensionForce: number;
   /** Terrain sample directly below the wheel. */
@@ -129,6 +131,14 @@ export class Vehicle {
     this.ground = ground;
     this.groundState = groundState;
     this.drive = new Drive(settings.engine, settings.gearbox);
+    // Static corner weights from the CoM position: preload the springs so the
+    // body sits level (zero static pitch) while the tyres carry the real
+    // front/rear weight split.
+    const axlePositions = settings.axles.map((ax) => ax.position);
+    const frontX = Math.max(...axlePositions);
+    const rearX = Math.min(...axlePositions);
+    const frontShare = clamp((settings.com.x - rearX) / Math.max(0.1, frontX - rearX), 0, 1);
+    const preloadFront = (settings.mass * GRAVITY * (frontShare - 0.5)) / 2;
     for (let a = 0; a < settings.axles.length; a++) {
       this.tractionBrakeLevels[a] = 0;
       const axle = settings.axles[a];
@@ -145,6 +155,7 @@ export class Vehicle {
           force: { normal: 0, longitudinal: 0, lateral: 0, slipRatio: 0, slipAngle: 0 },
           load: 0,
           compression: 0,
+          preload: axle.position > (frontX + rearX) / 2 ? preloadFront : -preloadFront,
           suspensionForce: 0,
           groundSample: { height: 0, gx: 0, gy: 0 },
           worldX: 0,
@@ -411,7 +422,6 @@ export class Vehicle {
 
     // --- 5: wheel contacts, spring/damper, anti-roll ---------------------
     const centerGround = this.ground(snap.x, snap.y);
-    const wheelbase = s.axles[0].position - s.axles[s.axles.length - 1].position;
     for (const w of this.wheels) {
       const gh = this.ground(w.worldX, w.worldY);
       w.groundSample = gh;
@@ -437,7 +447,7 @@ export class Vehicle {
       w.grounded = w.compression > 1e-4;
       const maxSpringForce = mass * GRAVITY * 2; // cap a DEM spike / hard landing
       w.suspensionForce = w.grounded
-        ? clamp(w.axle.springRate * w.compression + w.axle.damperRate * compressionSpeed, 0, maxSpringForce)
+        ? clamp(w.axle.springRate * w.compression + w.preload + w.axle.damperRate * compressionSpeed, 0, maxSpringForce)
         : 0;
       // The tire's vertical load is the full suspension force (spring + damper
       // + anti-roll), exactly as in the reference model.
@@ -687,9 +697,8 @@ export class Vehicle {
 
     pitchTorque += pitchTire;
     rollTorque += rollTire;
-    const bodyLength = wheelbase + 1.8;
-    const inertiaPitch = (mass * (bodyLength * bodyLength + 1.44)) / 12;
-    const inertiaRoll = (mass * (track * track + 1.44)) / 12;
+    const inertiaPitch = Math.max(1, s.bodyInertia.pitch);
+    const inertiaRoll = Math.max(1, s.bodyInertia.roll);
     snap.pitchRate = (snap.pitchRate + (pitchTorque / inertiaPitch) * dt) * Math.exp(-1.5 * dt);
     snap.rollRate = (snap.rollRate + (rollTorque / inertiaRoll) * dt) * Math.exp(-1.5 * dt);
     snap.pitch = clamp(snap.pitch + snap.pitchRate * dt, -0.35, 0.35);
@@ -712,12 +721,11 @@ export class Vehicle {
 
     snap.vx += (fx / mass) * dt;
     snap.vy += (fy / mass) * dt;
-    // A real car's yaw inertia is closer to a full body length than to the
-    // axle spacing; using the wheelbase alone makes the tail step out far too
-    // easily under trail braking.
-    const inertiaZ = (mass * (bodyLength * bodyLength + track * track)) / 12;
+    // Per-car yaw inertia (kg·m²) from settings; real cars are not uniform
+    // boxes, so this is tuned in car.json.
+    const inertiaZ = Math.max(1, s.bodyInertia.yaw);
     this.lastYawTorque = yawTorque;
-    snap.yawRate += (yawTorque / Math.max(1, inertiaZ)) * dt;
+    snap.yawRate += (yawTorque / inertiaZ) * dt;
     // Straight-running stability: with little steer demand the loaded front
     // axle would otherwise keep adding yaw moment after a disturbance (e.g.
     // trail braking) and the car would spin by itself.

@@ -77,10 +77,19 @@ export interface AssistSettings {
   brakes: number;
 }
 
+/** Rigid-body rotational inertia about the centre of mass, kg·m². */
+export interface BodyInertia {
+  yaw: number;
+  pitch: number;
+  roll: number;
+}
+
 export interface VehicleSettings {
   mass: number;
   /** Centre of mass relative to the car origin: forward/right/up, metres. */
   com: { x: number; y: number; z: number };
+  /** Yaw / pitch / roll inertia; can be overridden per car in car.json. */
+  bodyInertia: BodyInertia;
   /** Full-lock turning circle diameter, metres. */
   turningCircle: number;
   /** Forward offset of the turn centre from the CoM (negative = behind). */
@@ -154,6 +163,17 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
   const rearPosition = -rearAxle;
   // The spec puts the turn centre on the rear axle, not between axles.
   const turnCenter = rearPosition;
+  // Default rigid-body inertia (uniform box approximation). Each car can
+  // override it in car.json; real cars are not uniform boxes, so tuned values
+  // are expected for the handling to feel right.
+  const bodyLength = Math.max(wheelbase + 0.8, model?.dimensions?.length ?? wheelbase + 1.8);
+  const bodyWidth = Math.max(1.4, model?.dimensions?.width ?? trackWidth * 1.12);
+  const bodyHeight = Math.max(1.1, model?.dimensions?.height ?? 1.45);
+  const bodyInertia: BodyInertia = {
+    yaw: (mass * (bodyLength * bodyLength + bodyWidth * bodyWidth)) / 12,
+    pitch: (mass * (bodyLength * bodyLength + bodyHeight * bodyHeight)) / 12,
+    roll: (mass * (bodyWidth * bodyWidth + bodyHeight * bodyHeight)) / 12,
+  };
   const turningCircle = clamp((2 * wheelbase) / Math.max(0.1, Math.tan(spec.maxSteer)) * 1.35, 8, 14);
 
   const torquePoints = spec.torqueCurve.slice().sort((a, b) => a[0] - b[0]);
@@ -236,8 +256,11 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
 
   return {
     mass,
-    // Axle coordinates are +front / -rear; the CoM midpoint has this sign.
+    // Axle coordinates are +front / -rear; default CoM is the axle midpoint.
+    // car.json can move it via weightDistributionFront / comHeight, which
+    // changes the static front/rear weight split.
     com: { x: (frontAxle - rearAxle) / 2, y: 0, z: 0.45 },
+    bodyInertia,
     turningCircle,
     turnCenter,
     maxBrakeTorque: (spec.brakeForce * tireRadius) / 2,
@@ -290,9 +313,35 @@ export function settingsFromCarSpec(spec: CarSpec, model?: CarModel | undefined)
 export function mergeVehicleSettings(base: VehicleSettings, raw: any): VehicleSettings {
   if (!raw || typeof raw !== 'object') return base;
   const num = (v: any, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const hasNum = (v: any) => v !== undefined && v !== null && Number.isFinite(Number(v));
+  const frontX = Math.max(...base.axles.map((a) => a.position));
+  const rearX = Math.min(...base.axles.map((a) => a.position));
+  const axleSpan = Math.max(0.5, frontX - rearX);
+  const com = { ...base.com };
+  if (raw.com && typeof raw.com === 'object') {
+    if (hasNum(raw.com.x)) com.x = Number(raw.com.x);
+    if (hasNum(raw.com.y)) com.y = Number(raw.com.y);
+    if (hasNum(raw.com.z)) com.z = Number(raw.com.z);
+  }
+  // Front static weight share is easier to reason about than a raw CoM offset.
+  if (hasNum(raw.weightDistributionFront)) {
+    const frontShare = clamp(Number(raw.weightDistributionFront), 0.2, 0.8);
+    com.x = rearX + frontShare * axleSpan;
+  }
+  if (hasNum(raw.comHeight)) com.z = Math.max(0.2, Number(raw.comHeight));
+  const inertiaRaw = raw.inertia && typeof raw.inertia === 'object' ? raw.inertia : null;
+  const bodyInertia = inertiaRaw
+    ? {
+        yaw: Math.max(100, num(inertiaRaw.yaw, base.bodyInertia.yaw)),
+        pitch: Math.max(100, num(inertiaRaw.pitch, base.bodyInertia.pitch)),
+        roll: Math.max(50, num(inertiaRaw.roll, base.bodyInertia.roll)),
+      }
+    : base.bodyInertia;
   const out: VehicleSettings = {
     ...base,
     mass: num(raw.mass, base.mass),
+    com,
+    bodyInertia,
     turningCircle: num(raw.turningCircle, base.turningCircle),
     turnCenter: num(raw.turnCenter, base.turnCenter),
     maxBrakeTorque: num(raw.maxBrakeTorque, base.maxBrakeTorque),
