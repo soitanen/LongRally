@@ -198,9 +198,20 @@ export class Vehicle {
     }
   }
 
-  /** Terrain elevation at a world point — exposed to the physics facade. */
+  /** Terrain elevation at a world point - exposed to the physics facade. */
   groundHeightAt(x: number, y: number): number {
     return this.ground(x, y).height;
+  }
+
+  /** Current vertical load under each wheel in kg-force: [FL, FR, RL, RR]. */
+  wheelLoadsKg(): [number, number, number, number] {
+    const out: [number, number, number, number] = [0, 0, 0, 0];
+    for (const w of this.wheels) {
+      const i = w.axleIndex * 2 + (w.side < 0 ? 0 : 1);
+      if (i < 0 || i >= 4) continue;
+      out[i] = w.grounded ? Math.max(0, w.load) / GRAVITY : 0;
+    }
+    return out;
   }
 
   /**

@@ -464,6 +464,93 @@ body {
   color: var(--bad);
 }
 
+/* Per-wheel vertical load: kg-force, percent of car mass on the bar. */
+.assist-panel.wheel-panel {
+  left: 296px;
+  top: 368px;
+  width: 148px;
+  padding: 7px 9px 8px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.wheel-panel .assist-head {
+  margin-bottom: 5px;
+}
+
+.wheel-panel .assist-head small {
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.wheel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 7px;
+}
+
+.wheel-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wheel-bar-track {
+  position: relative;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+}
+
+.wheel-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  background: linear-gradient(180deg, #ff9a4d, #df6d28);
+  transition: height 0.08s linear;
+}
+
+.wheel-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 2px rgba(0, 0, 0, 0.9);
+}
+
+.wheel-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.wheel-caption b {
+  color: var(--ink);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.wheel-caption span {
+  font-family: var(--mono);
+  color: var(--dim);
+  white-space: nowrap;
+}
+
 .hud-map {
   position: absolute;
   left: 18px;
@@ -1483,6 +1570,16 @@ kbd {
     top: 508px;
     width: 232px;
   }
+  .assist-panel.wheel-panel {
+    left: 252px;
+    top: 418px;
+    width: 126px;
+    padding: 6px 7px 7px;
+    font-size: 9px;
+  }
+  .wheel-bar-track {
+    height: 36px;
+  }
   .steer-widget {
     width: 58px;
     height: 58px;
@@ -1548,6 +1645,9 @@ kbd {
     width: 46vw;
   }
   .hud-map {
+    display: none;
+  }
+  .assist-panel.wheel-panel {
     display: none;
   }
   .hud-note {

@@ -399,6 +399,24 @@ export function debugVehicle(car: CarState): Vehicle | undefined {
   return vehicles.get(car);
 }
 
+export interface WheelLoadsInfo {
+  /** Car mass in kg. */
+  mass: number;
+  /** Vertical load on each wheel in kg-force: [front-left, front-right, rear-left, rear-right]. */
+  wheels: [number, number, number, number];
+}
+
+/** Current load on each wheel for the HUD (kg-force and percent of mass). */
+export function wheelLoads(car: CarState): WheelLoadsInfo {
+  const v = debugVehicle(car);
+  if (!v) {
+    const mass = activeSpec.mass;
+    const rest = mass / 4;
+    return { mass, wheels: [rest, rest, rest, rest] };
+  }
+  return { mass: v.settings.mass, wheels: v.wheelLoadsKg() };
+}
+
 /** Control values after pedal ramps and assists — what the physics actually got. */
 export function effectiveControls(car: CarState): {
   steer: number;

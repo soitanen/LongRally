@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCar, resetCar, setAssistsEnabled, simulateCar, speedKmh } from '../src/physics';
+import { createCar, resetCar, setAssistsEnabled, simulateCar, speedKmh, wheelLoads } from '../src/physics';
 import type { SurfaceGrip } from '../src/physics';
 
 /** Production default: every driving aid and the yaw stabiliser is off. */
@@ -99,6 +99,24 @@ function run(car: ReturnType<typeof createCar>, seconds: number, input: typeof n
   debugVehicle(car)?.interpolateRender(target);
   assert.ok(Number.isFinite(target.x) && Number.isFinite(target.z) && Number.isFinite(target.pitch));
   console.log(`clean interpolation: x=${target.x.toFixed(3)}, z=${target.z.toFixed(3)}`);
+}
+
+// Wheel loads: kg-force per wheel [FL, FR, RL, RR], sum ~ car mass at rest,
+// braking shifts load onto the front axle.
+{
+  const car = createCar(0, 0, 0);
+  run(car, 2, noInput, tarmac);
+  const rest = wheelLoads(car);
+  const sum = rest.wheels.reduce((a, b) => a + b, 0);
+  assert.ok(rest.wheels.every((w) => w >= 0 && Number.isFinite(w)), `bad wheel loads ${rest.wheels}`);
+  assert.ok(Math.abs(sum - rest.mass) / rest.mass < 0.08, `wheel loads sum ${sum} vs mass ${rest.mass}`);
+  run(car, 5, { ...noInput, throttle: 1 }, tarmac);
+  run(car, 0.25, { ...noInput, brake: 1 }, tarmac);
+  const braking = wheelLoads(car);
+  const front = braking.wheels[0] + braking.wheels[1];
+  const rear = braking.wheels[2] + braking.wheels[3];
+  assert.ok(front > rear, `braking should load front axle: front ${front} rear ${rear}`);
+  console.log(`clean wheel loads: rest ${rest.wheels.map((w) => w.toFixed(0)).join('/')} kg, front ${front.toFixed(0)} vs rear ${rear.toFixed(0)} kg`);
 }
 
 console.log('clean-physics tests passed');

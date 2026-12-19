@@ -1,4 +1,4 @@
-import type { CarState } from './physics';
+import type { CarState, WheelLoadsInfo } from './physics';
 import { clamp } from './math';
 import { formatDelta, formatTime, type BestRecord } from './storage';
 import { sampleAtS, type PaceNote, type Track } from './track';
@@ -18,6 +18,8 @@ export interface HudUpdate {
   rawControls?: ControlVisual;
   /** Steering/pedals after assists — marked blue on the bars. */
   effectiveControls?: ControlVisual;
+  /** Current vertical load per wheel (kg-force) and car mass. */
+  wheelLoads?: WheelLoadsInfo;
   s: number;
   time: number;
   surfaceLabel: string;
@@ -160,6 +162,19 @@ export class Hud {
       brakeEff: byId('pedal-brake-eff'),
       throttleFill: byId('pedal-throttle-fill'),
       throttleEff: byId('pedal-throttle-eff'),
+      wheelMass: byId('wheel-mass'),
+      wheelFlKg: byId('wheel-fl-kg'),
+      wheelFrKg: byId('wheel-fr-kg'),
+      wheelRlKg: byId('wheel-rl-kg'),
+      wheelRrKg: byId('wheel-rr-kg'),
+      wheelFlPct: byId('wheel-fl-pct'),
+      wheelFrPct: byId('wheel-fr-pct'),
+      wheelRlPct: byId('wheel-rl-pct'),
+      wheelRrPct: byId('wheel-rr-pct'),
+      wheelFlBar: byId('wheel-fl-bar'),
+      wheelFrBar: byId('wheel-fr-bar'),
+      wheelRlBar: byId('wheel-rl-bar'),
+      wheelRrBar: byId('wheel-rr-bar'),
     };
 
     const minimap = byId('minimap') as HTMLCanvasElement;
@@ -335,8 +350,31 @@ export class Hud {
     this.els.inputSource.textContent = 'ИГРОК';
   }
 
+  /** Wheel load panel: kg-force rounded to 1 kg, percent of car mass on each bar. */
+  private updateWheelLoads(loads?: WheelLoadsInfo): void {
+    if (!loads) return;
+    const mass = Math.max(1, loads.mass);
+    this.els.wheelMass.textContent = `${Math.round(mass)} кг`;
+    const cells: Array<[HTMLElement, HTMLElement, HTMLElement]> = [
+      [this.els.wheelFlKg, this.els.wheelFlPct, this.els.wheelFlBar],
+      [this.els.wheelFrKg, this.els.wheelFrPct, this.els.wheelFrBar],
+      [this.els.wheelRlKg, this.els.wheelRlPct, this.els.wheelRlBar],
+      [this.els.wheelRrKg, this.els.wheelRrPct, this.els.wheelRrBar],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const kg = Math.max(0, loads.wheels[i] ?? 0);
+      const pct = (kg / mass) * 100;
+      const [kgEl, pctEl, barEl] = cells[i];
+      kgEl.textContent = `${Math.round(kg)} кг`;
+      pctEl.textContent = `${Math.round(pct)}%`;
+      // Bar scale: 0–50 % of car mass fills the column (rest load ~25 % = half).
+      barEl.style.height = `${Math.min(100, (pct / 50) * 100).toFixed(1)}%`;
+    }
+  }
+
   update(info: HudUpdate): void {
     this.updateControlsVisual(info.rawControls, info.effectiveControls);
+    this.updateWheelLoads(info.wheelLoads);
     this.els.stageTime.textContent = formatTime(info.time);
     this.els.speed.textContent = String(Math.round(Math.hypot(info.car.vx, info.car.vy) * 3.6));
     const gearLabel = info.car.gear < 0 ? 'R' : info.car.gear === 0 ? 'N' : String(info.car.gear);

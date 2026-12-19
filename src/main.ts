@@ -24,6 +24,7 @@ import {
   setGroundQuery,
   simulateCar,
   speedOf,
+  wheelLoads,
   type CarDef,
   type CarInput,
   type CarSpec,
@@ -1115,6 +1116,7 @@ function hudInfo(gear: number) {
       altitude: 0,
       rawControls: controls,
       effectiveControls: effectiveControls(car),
+      wheelLoads: wheelLoads(car),
     };
   }
   const params = surfaceParams(surface.surface);
@@ -1137,6 +1139,7 @@ function hudInfo(gear: number) {
     redlineRpm: getCarDef(getActiveCarId()).spec.redlineRpm,
     rawControls: controls,
     effectiveControls: effectiveControls(car),
+    wheelLoads: wheelLoads(car),
   };
 }
 
