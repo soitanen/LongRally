@@ -316,6 +316,7 @@ export class Vehicle {
       ? applyPedalRamps(
           rawThrottle, rawBrake, travelSpeed, this.assists.driftIntent, dt, this,
           assistToggles.traction ? this.drivenOverload() : 0,
+          !rawInput.analogThrottle, !rawInput.analogBrake,
         )
       : { throttle: rawThrottle, brake: rawBrake };
     const throttle = ramps.throttle;

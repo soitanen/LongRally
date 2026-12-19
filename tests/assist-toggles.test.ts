@@ -83,6 +83,30 @@ assert.ok(
   `steering assist alone should not cut throttle, got ${steeringOnlyThrottle.toFixed(2)}`,
 );
 
+// Analog gamepad triggers must pass through immediately, with no keyboard ramp.
+{
+  setAssistsEnabled(true);
+  assistToggles.steering = true;
+  assistToggles.traction = true;
+  assistToggles.drift = false;
+  assistToggles.brakes = false;
+  const car = createCar(0, 0, 0);
+  simulateCar(car, { throttle: 0.37, brake: 0, steer: 0, handbrake: false, analogThrottle: true }, gravel, dt);
+  assert.ok(
+    Math.abs(effectiveControls(car).throttle - 0.37) < 0.01,
+    `analog throttle should not be ramped, got ${effectiveControls(car).throttle.toFixed(3)}`,
+  );
+  const brakingCar = createCar(0, 0, 0);
+  for (let i = 0; i < 100; i++) {
+    simulateCar(brakingCar, { throttle: 1, brake: 0, steer: 0, handbrake: false }, gravel, dt);
+  }
+  simulateCar(brakingCar, { throttle: 0, brake: 0.42, steer: 0, handbrake: false, analogBrake: true }, gravel, dt);
+  assert.ok(
+    Math.abs(effectiveControls(brakingCar).brake - 0.42) < 0.01,
+    `analog brake should not be ramped, got ${effectiveControls(brakingCar).brake.toFixed(3)}`,
+  );
+}
+
 // Put the shared toggles back for any later code in this process.
 assistToggles.steering = true;
 assistToggles.traction = true;

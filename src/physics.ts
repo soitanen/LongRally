@@ -13,6 +13,9 @@ export interface CarInput {
   handbrake: boolean;
   /** Optional: W+S at low speed performs a burnout. */
   burnout?: number;
+  /** True when throttle/brake came from an analog gamepad trigger: no pedal ramp. */
+  analogThrottle?: boolean;
+  analogBrake?: boolean;
 }
 
 export interface CarState {

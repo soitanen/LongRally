@@ -366,7 +366,11 @@ export class AssistState {
   }
 }
 
-/** Keyboard/gamepad pedal ramps. Steering is deliberately not ramped. */
+/**
+ * Keyboard pedal ramps. Steering is deliberately not ramped. An analog
+ * gamepad trigger sets `rampThrottle`/`rampBrake` to false and passes the
+ * pedal value straight through, as required by the spec's input layer.
+ */
 export function applyPedalRamps(
   rawThrottle: number,
   rawBrake: number,
@@ -375,28 +379,44 @@ export function applyPedalRamps(
   dt: number,
   state: { throttleLimit: number; throttleApplied: number; brakeApplied: number },
   driveOverload = 0,
+  rampThrottle = true,
+  rampBrake = true,
 ): { throttle: number; brake: number } {
-  // The ramp learns the weakest driven-wheel demand from the last tire step.
-  // It backs off above the peak and recovers slowly once the tires regain grip.
-  const overloadTarget = driveOverload > 1 ? clamp01(1 / driveOverload) : 1;
-  const throttleLimitRate = overloadTarget < state.throttleLimit ? TRACTION_CUT_RATE : 5;
-  state.throttleLimit = moveTowards(state.throttleLimit, overloadTarget, throttleLimitRate * dt);
-  const buildTime = speed < 30 / 3.6 ? 0.6 : lerp(0.6, 1.6, clamp01((speed - 30 / 3.6) / (50 / 3.6)));
-  // The ramp is a *time*, not a permanent throttle scale: holding the pedal
-  // must eventually reach 100% even at high speed.
-  // Release immediately; only the build-up is ramped.
-  state.throttleApplied = Math.abs(rawThrottle) < state.throttleApplied
-    ? Math.abs(rawThrottle)
-    : moveTowards(state.throttleApplied, Math.abs(rawThrottle), dt / Math.max(0.05, buildTime));
-  let throttle = Math.min(state.throttleApplied, state.throttleLimit);
-  throttle = lerp(throttle, Math.abs(rawThrottle), driftIntent);
-  if (Math.abs(rawThrottle) < 0.05) {
-    state.throttleLimit = Math.max(0.15, state.throttleLimit);
+  let throttle: number;
+  if (!rampThrottle) {
+    state.throttleApplied = Math.abs(rawThrottle);
+    state.throttleLimit = 1;
+    throttle = rawThrottle;
+  } else {
+    // The ramp learns the weakest driven-wheel demand from the last tire step.
+    // It backs off above the peak and recovers slowly once the tires regain grip.
+    const overloadTarget = driveOverload > 1 ? clamp01(1 / driveOverload) : 1;
+    const throttleLimitRate = overloadTarget < state.throttleLimit ? TRACTION_CUT_RATE : 5;
+    state.throttleLimit = moveTowards(state.throttleLimit, overloadTarget, throttleLimitRate * dt);
+    const buildTime = speed < 30 / 3.6 ? 0.6 : lerp(0.6, 1.6, clamp01((speed - 30 / 3.6) / (50 / 3.6)));
+    // The ramp is a *time*, not a permanent throttle scale: holding the pedal
+    // must eventually reach 100% even at high speed.
+    // Release immediately; only the build-up is ramped.
+    state.throttleApplied = Math.abs(rawThrottle) < state.throttleApplied
+      ? Math.abs(rawThrottle)
+      : moveTowards(state.throttleApplied, Math.abs(rawThrottle), dt / Math.max(0.05, buildTime));
+    let ramped = Math.min(state.throttleApplied, state.throttleLimit);
+    ramped = lerp(ramped, Math.abs(rawThrottle), driftIntent);
+    if (Math.abs(rawThrottle) < 0.05) {
+      state.throttleLimit = Math.max(0.15, state.throttleLimit);
+    }
+    throttle = ramped * signPos(rawThrottle);
   }
-  throttle *= signPos(rawThrottle);
 
-  state.brakeApplied = clamp01(rawBrake) < state.brakeApplied
-    ? clamp01(rawBrake)
-    : moveTowards(state.brakeApplied, clamp01(rawBrake), speed < 2 ? 1 : dt / 0.3);
-  return { throttle, brake: state.brakeApplied };
+  let brake: number;
+  if (!rampBrake) {
+    state.brakeApplied = clamp01(rawBrake);
+    brake = state.brakeApplied;
+  } else {
+    state.brakeApplied = clamp01(rawBrake) < state.brakeApplied
+      ? clamp01(rawBrake)
+      : moveTowards(state.brakeApplied, clamp01(rawBrake), speed < 2 ? 1 : dt / 0.3);
+    brake = state.brakeApplied;
+  }
+  return { throttle, brake };
 }
