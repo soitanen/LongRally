@@ -223,7 +223,9 @@ export function aiControl(
     const vAllowed = Math.sqrt(vCorner * vCorner + 2 * grip * 9.81 * params.brakeRatio * d);
     vLimit = Math.min(vLimit, vAllowed);
   }
-  let targetSpeed = clamp(vLimit, params.minSpeed, params.maxSpeed);
+  // Tight category-9 hairpins (R ≈ 10 m) are slower than the cruise floor:
+  // never raise a corner-limited speed up to `minSpeed`.
+  let targetSpeed = clamp(vLimit, 4.5, params.maxSpeed);
   if (recovery) targetSpeed = Math.min(targetSpeed, params.minSpeed + 2);
   if (memory.debug) {
     memory.debug.targetSpeed = targetSpeed;

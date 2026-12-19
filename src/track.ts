@@ -141,39 +141,21 @@ interface Section {
   turn: number;
 }
 
+/** Radius above which a bend counts as a straight (flat-out, long gentle curve). */
+const STRAIGHT_RADIUS = 300;
+/** Straight budget; smoothing transitions add a few metres, keeping straights <= ~300 m. */
+const MAX_STRAIGHT = 265;
+
 function buildSections(rng: () => number): Section[] {
-  const sections: Section[] = [{ length: 230, turn: 0 }];
-  let total = 230;
+  const sections: Section[] = [{ length: 160, turn: 0 }];
+  let total = 160;
   let drift = 0;
   let lastDir: -1 | 1 = rng() < 0.5 ? -1 : 1;
+  let straightRun = 160;
+  let hasTightHairpin = false;
+  let lastSectionRadius = Infinity;
 
-  while (total < TARGET_LENGTH - 320) {
-    const roll = rng();
-    let length: number;
-    let turn: number;
-
-    if (roll < 0.2) {
-      // Straight or barely bending.
-      length = randRange(rng, 70, 190);
-      turn = randRange(rng, -0.12, 0.12);
-    } else if (roll < 0.46) {
-      // Fast flowing bend.
-      length = randRange(rng, 100, 210);
-      turn = randRange(rng, 0.22, 0.6);
-    } else if (roll < 0.72) {
-      // Medium corner.
-      length = randRange(rng, 80, 160);
-      turn = randRange(rng, 0.5, 1.05);
-    } else if (roll < 0.91) {
-      // Slow, tight corner.
-      length = randRange(rng, 55, 120);
-      turn = randRange(rng, 0.9, 1.6);
-    } else {
-      // Hairpin.
-      length = randRange(rng, 48, 78);
-      turn = randRange(rng, 2.15, 2.9);
-    }
-
+  const chooseDir = (forceOpposite = false): -1 | 1 => {
     let dir: -1 | 1;
     if (Math.abs(drift) > 1.1) {
       dir = drift > 0 ? -1 : 1;
@@ -182,16 +164,99 @@ function buildSections(rng: () => number): Section[] {
     } else {
       dir = lastDir;
     }
+    // Two tight hairpins in the same direction would close into a full loop
+    // that overlaps itself, so the second one must turn the other way.
+    if (forceOpposite && dir === lastDir) dir = lastDir === 1 ? -1 : 1;
     lastDir = dir;
+    return dir;
+  };
 
+  while (total < TARGET_LENGTH - 330) {
+    let roll = rng();
+    // There must always be a real corner before the straight budget runs out.
+    if (straightRun >= 225 && roll < 0.2) roll = 0.5;
+    let length: number;
+    let turn: number;
+    let radius = Infinity;
+
+    if (roll < 0.2) {
+      // Straight or barely bending: capped as part of the 300 m straight budget.
+      length = Math.min(randRange(rng, 55, 170), MAX_STRAIGHT - straightRun);
+      if (length < 30) length = 30;
+      turn = randRange(rng, -0.05, 0.05);
+    } else if (roll < 0.42) {
+      // Fast flowing bend (category 1–2). Radius stays well under 300 m even
+      // after the orbit correction nudges the heading.
+      radius = randRange(rng, 120, 170);
+      turn = randRange(rng, 0.36, 0.62);
+      length = radius * turn;
+    } else if (roll < 0.62) {
+      // Medium-fast corner (category 2–3).
+      radius = randRange(rng, 110, 165);
+      turn = randRange(rng, 0.42, 0.8);
+      length = radius * turn;
+    } else if (roll < 0.78) {
+      // Medium corner (category 4–5).
+      radius = randRange(rng, 66, 102);
+      turn = randRange(rng, 0.55, 1.05);
+      length = radius * turn;
+    } else if (roll < 0.89) {
+      // Slow corner (category 5–7).
+      radius = randRange(rng, 36, 62);
+      turn = randRange(rng, 0.72, 1.3);
+      length = radius * turn;
+    } else if (roll < 0.955) {
+      // Hairpin (category 8).
+      radius = randRange(rng, 18, 25);
+      turn = randRange(rng, 1.8, 2.7);
+      length = radius * turn;
+    } else {
+      // Tight hairpin (category 9): radius 9–13 m, impossible to take flat out.
+      // Long enough (>= 9 samples) that smoothing keeps the peak curvature.
+      radius = randRange(rng, 9.5, 12.5);
+      turn = randRange(rng, 2.8, 3.2);
+      length = radius * turn;
+      hasTightHairpin = true;
+    }
+
+    const dir = chooseDir((radius < 16 && lastSectionRadius < 45) || (lastSectionRadius < 16 && radius < 45));
     const signedTurn = Math.abs(turn) * dir;
     sections.push({ length, turn: signedTurn });
     drift += signedTurn * 0.55;
     drift *= 0.8;
     total += length;
+    if (radius >= STRAIGHT_RADIUS) straightRun += length;
+    else if (Math.abs(signedTurn) > 1e-4) straightRun = 0;
+    lastSectionRadius = radius;
   }
 
-  sections.push({ length: 340, turn: 0 });
+  // Guarantee at least one proper 9th-category hairpin per generated stage.
+  if (!hasTightHairpin) {
+    const radius = randRange(rng, 9.5, 12.5);
+    const turn = randRange(rng, 2.8, 3.2);
+    const length = radius * turn;
+    const dir = chooseDir(lastSectionRadius < 45);
+    sections.push({ length, turn: turn * dir });
+    total += length;
+    straightRun = 0;
+    lastSectionRadius = radius;
+  }
+
+  // Finish straight: if the last section was straight, put a real corner in
+  // first so the finish straight is not glued to it beyond the 300 m budget.
+  if (straightRun > 150) {
+    const radius = randRange(rng, 150, 200);
+    const turn = randRange(rng, 0.5, 0.8);
+    const length = radius * turn;
+    const dir = chooseDir();
+    sections.push({ length, turn: turn * dir });
+    total += length;
+    straightRun = 0;
+    lastSectionRadius = radius;
+  }
+  let finalLen = clamp(TARGET_LENGTH - total, 90, 260);
+  if (straightRun + finalLen > MAX_STRAIGHT) finalLen = Math.max(45, MAX_STRAIGHT - straightRun);
+  sections.push({ length: finalLen, turn: 0 });
   return sections;
 }
 
@@ -274,7 +339,9 @@ function buildPath(seed: number): RawTrack {
     // Gently keep the stage orbiting a big open loop so it never folds on itself.
     const desired = Math.atan2(y, x) - Math.PI / 2;
     const err = wrapAngle(desired - heading);
-    heading += clamp(err, -0.55, 0.55) * 0.045;
+    // Gentle orbit bias keeps the stage from folding; smaller gain means it
+    // distorts the designed corner curvatures less.
+    heading += clamp(err, -0.55, 0.55) * 0.01;
 
     const dirX = Math.cos(heading);
     const dirY = Math.sin(heading);
@@ -686,7 +753,8 @@ function isSane(raw: RawTrack): boolean {
 
 export function extractNotes(samples: TrackSample[]): PaceNote[] {
   const notes: PaceNote[] = [];
-  const threshold = 0.0038;
+  // Anything gentler than ~300 m radius is a straight, not a pace note.
+  const threshold = 1 / STRAIGHT_RADIUS;
   const minRun = 4;
   const mergeGap = 10;
   let i = 0;
@@ -710,24 +778,19 @@ export function extractNotes(samples: TrackSample[]): PaceNote[] {
     if (runEnd - runStart >= minRun) {
       const last = notes[notes.length - 1];
       const startS = samples[runStart].s;
+      const mags: number[] = [];
+      for (let q = runStart; q < runEnd; q++) mags.push(Math.abs(samples[q].curvature));
+      mags.sort((a, b) => a - b);
+      // Use a high percentile instead of the average: a fast entry that flows
+      // into a tight hairpin must still be called by its tightest part.
+      const peak = mags[Math.floor(mags.length * 0.9)] ?? mags[mags.length - 1];
+      const radius = 1 / Math.max(0.0005, peak);
       if (last && last.dir === runDir && startS - (last.s + last.lengthM) < mergeGap) {
         // Same corner, continue it if the direction agrees.
-        let sum = 0;
-        for (let q = runStart; q < runEnd; q++) {
-          if (Math.sign(samples[q].curvature) === last.dir) sum += Math.abs(samples[q].curvature);
-        }
-        if (sum > 0) {
-          const radius = 1 / Math.max(0.0001, sum / (runEnd - runStart));
-          last.radius = Math.min(last.radius, radius);
-          last.severity = severityFor(last.radius);
-          last.lengthM += (runEnd - runStart) * SAMPLE_STEP;
-        }
+        last.radius = Math.min(last.radius, radius);
+        last.severity = severityFor(last.radius);
+        last.lengthM += (runEnd - runStart) * SAMPLE_STEP;
       } else {
-        const mags: number[] = [];
-        for (let q = runStart; q < runEnd; q++) mags.push(Math.abs(samples[q].curvature));
-        mags.sort((a, b) => a - b);
-        const peak = mags[Math.floor(mags.length * 0.8)] ?? mags[mags.length - 1];
-        const radius = 1 / Math.max(0.0005, peak);
         notes.push({
           s: startS,
           dir: samples[runStart].curvature >= 0 ? 1 : -1,

@@ -21,6 +21,20 @@ for (const seed of seeds) {
   assert.ok(notes.every((n) => n.severity >= 1 && n.severity <= 9), `seed ${seed}: bad severity`);
   assert.ok(notes.every((n, i) => i === 0 || n.s > notes[i - 1].s), `seed ${seed}: notes not sorted`);
   assert.ok(notes.some((n) => n.severity >= 7), `seed ${seed}: stage has no tight corners`);
+  assert.ok(notes.some((n) => n.severity === 9), `seed ${seed}: stage has no category-9 hairpin`);
+  // Real rally roads rarely have straights over 300 m; gentle flat-out bends
+  // (radius > 300 m) count as straight too.
+  let straightRun = 0;
+  let maxStraight = 0;
+  for (const s of samples) {
+    if (Math.abs(s.curvature) <= 1 / 300) {
+      straightRun += 3;
+      maxStraight = Math.max(maxStraight, straightRun);
+    } else {
+      straightRun = 0;
+    }
+  }
+  assert.ok(maxStraight <= 300, `seed ${seed}: straight run ${maxStraight} m exceeds 300 m`);
 
   // The nearest-point query must resolve points sampled from the line itself.
   for (let i = 50; i < samples.length - 50; i += 137) {
