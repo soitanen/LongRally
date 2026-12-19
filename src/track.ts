@@ -702,24 +702,25 @@ export function buildCustomRaw(input: CustomPathInput): RawTrack | null {
   };
 }
 
-/** True when the stage folds back onto itself or ends where it started. */
-function isSane(raw: RawTrack): boolean {
-  const { samples, bbox } = raw;
-  if (bbox.x1 - bbox.x0 > 7000 || bbox.y1 - bbox.y0 > 7000) return false;
-
-  const cell = 22;
+/**
+ * True when two non-neighbouring parts of the centreline come closer than
+ * their road widths allow (crossing, loop or overlapping arms).
+ * Samples along one tight hairpin stay at least ~2R apart, so the short
+ * neighbour window only skips points on the same stretch of road.
+ */
+export function hasSelfIntersection(samples: TrackSample[]): boolean {
+  const MIN_INDEX_GAP = 8; // 24 m of arc: same stretch / adjacent hairpin samples
+  const cell = 16;
   const grid = new Map<string, number[]>();
   const key = (cx: number, cy: number) => `${cx},${cy}`;
-  for (let i = 0; i < samples.length; i += 2) {
-    const cx = Math.floor(samples[i].x / cell);
-    const cy = Math.floor(samples[i].y / cell);
-    const k = key(cx, cy);
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    const k = key(Math.floor(s.x / cell), Math.floor(s.y / cell));
     const arr = grid.get(k);
     if (arr) arr.push(i);
     else grid.set(k, [i]);
   }
-
-  for (let i = 0; i < samples.length; i += 2) {
+  for (let i = MIN_INDEX_GAP; i < samples.length; i++) {
     const a = samples[i];
     const cx = Math.floor(a.x / cell);
     const cy = Math.floor(a.y / cell);
@@ -728,15 +729,24 @@ function isSane(raw: RawTrack): boolean {
         const arr = grid.get(key(cx + ox, cy + oy));
         if (!arr) continue;
         for (const j of arr) {
-          if (Math.abs(i - j) < 45) continue;
+          if (j > i - MIN_INDEX_GAP) continue;
           const b = samples[j];
           const dx = a.x - b.x;
           const dy = a.y - b.y;
-          if (dx * dx + dy * dy < 26 * 26) return false;
+          const clearance = a.halfWidth + b.halfWidth + 1.5;
+          if (dx * dx + dy * dy < clearance * clearance) return true;
         }
       }
     }
   }
+  return false;
+}
+
+/** True when the stage folds back onto itself or ends where it started. */
+function isSane(raw: RawTrack): boolean {
+  const { samples, bbox } = raw;
+  if (bbox.x1 - bbox.x0 > 7000 || bbox.y1 - bbox.y0 > 7000) return false;
+  if (hasSelfIntersection(samples)) return false;
 
   const start = samples[6];
   const finish = samples[samples.length - 6];
@@ -1541,7 +1551,7 @@ function baseHalfWidth(raw: RawTrack): number {
 export function generateTrack(seed: number): Track {
   let raw: RawTrack | null = null;
   let usedSeed = seed;
-  for (let attempt = 0; attempt < 24; attempt++) {
+  for (let attempt = 0; attempt < 160; attempt++) {
     usedSeed = (seed + attempt * 7919) >>> 0;
     const candidate = buildPath(usedSeed);
     if (isSane(candidate)) {

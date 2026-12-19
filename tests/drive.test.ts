@@ -47,7 +47,8 @@ function driveStage(track: Track, seed: number): { time: number; topSpeed: numbe
     }
     const grip = surfaceParams(info.surface).grip;
     const cornerSpeed = Math.sqrt((grip * 9.81 * 0.62) / maxK);
-    const targetSpeed = clamp(cornerSpeed, 9, 41);
+    // Category-9 hairpins (R ~ 10 m) are slower than 9 m/s.
+    const targetSpeed = clamp(cornerSpeed, 5, 41);
     const throttle = speed < targetSpeed ? clamp((targetSpeed - speed) / 5, 0.25, 1) : 0;
     const brake = speed > targetSpeed + 2.5 ? clamp((speed - targetSpeed) / 6, 0.2, 1) : 0;
 

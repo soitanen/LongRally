@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateTrack, queryTrack, surfaceAt, treesInRect } from '../src/track';
+import { generateTrack, hasSelfIntersection, queryTrack, surfaceAt, treesInRect } from '../src/track';
 
 const seeds = [1, 2, 3, 7, 11, 42, 99, 123, 777, 2026, 31337, 65535];
 let totalNotes = 0;
@@ -21,6 +21,7 @@ for (const seed of seeds) {
   assert.ok(notes.every((n) => n.severity >= 1 && n.severity <= 9), `seed ${seed}: bad severity`);
   assert.ok(notes.every((n, i) => i === 0 || n.s > notes[i - 1].s), `seed ${seed}: notes not sorted`);
   assert.ok(notes.some((n) => n.severity >= 7), `seed ${seed}: stage has no tight corners`);
+  assert.equal(hasSelfIntersection(samples), false, `seed ${seed}: stage crosses itself`);
   assert.ok(notes.some((n) => n.severity === 9), `seed ${seed}: stage has no category-9 hairpin`);
   // Real rally roads rarely have straights over 300 m; gentle flat-out bends
   // (radius > 300 m) count as straight too.
